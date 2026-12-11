@@ -1,179 +1,84 @@
-/**
- * Unit tests for lib/purchase-limit.ts
- */
-import { checkPurchaseLimit } from "@/lib/purchase-limit"
+import { enforcePurchaseLimit, PurchaseLimitError } from "@/lib/purchase-limit"
 import { prismaMock } from "../__mocks__/prisma"
 
-jest.mock("@/lib/prisma", () => {
-  const { prismaMock } = require("../__mocks__/prisma")
-  return { __esModule: true, prisma: prismaMock }
-})
-
 const BASE_PARAMS = {
-  productId: "prod_1",
-  email: "user@example.com",
+  productId: "product",
+  email: " BUYER@example.com ",
   fingerprintHash: null,
-  clientIp: "1.2.3.4",
-  limitQuantity: 1,
+  clientIp: "192.0.2.1",
+  limitQuantity: 3,
+  quantity: 1,
 }
 
-describe("checkPurchaseLimit", () => {
-  beforeEach(() => {
-    jest.clearAllMocks()
+function mockPurchasedUnits(quantity: number | null) {
+  const aggregate = prismaMock.order.aggregate as jest.Mock
+  aggregate.mockResolvedValue({ _sum: { quantity } })
+  return aggregate
+}
+
+it("skips quota locks and queries on a product with no limit", async () => {
+  await enforcePurchaseLimit(prismaMock, { ...BASE_PARAMS, limitQuantity: null })
+
+  expect(prismaMock.$executeRaw).not.toHaveBeenCalled()
+  expect(prismaMock.order.aggregate).not.toHaveBeenCalled()
+})
+
+it("sums units only for the product, relevant order states and matching buyer", async () => {
+  const aggregate = mockPurchasedUnits(null)
+
+  await enforcePurchaseLimit(prismaMock, BASE_PARAMS)
+
+  expect(prismaMock.$executeRaw).toHaveBeenCalledTimes(1)
+  expect(prismaMock.$executeRaw.mock.calls[0][1]).toBe(JSON.stringify(["product", "buyer@example.com"]))
+  expect(aggregate).toHaveBeenCalledWith({
+    where: {
+      productId: "product",
+      status: { in: ["PENDING", "AWAITING_FULFILLMENT", "PROCESSING", "COMPLETED"] },
+      OR: [{ email: "buyer@example.com" }],
+    },
+    _sum: { quantity: true },
   })
+})
 
-  describe("blocking logic", () => {
-    it("count=0 → not blocked", async () => {
-      prismaMock.order.count.mockResolvedValue(0)
+it("adds a lock and a history match for fingerprint and IP together", async () => {
+  const aggregate = mockPurchasedUnits(0)
 
-      const result = await checkPurchaseLimit(BASE_PARAMS)
+  await enforcePurchaseLimit(prismaMock, { ...BASE_PARAMS, fingerprintHash: "device" })
 
-      expect(result.blocked).toBe(false)
-      expect(prismaMock.order.findFirst).not.toHaveBeenCalled()
-    })
+  expect(prismaMock.$executeRaw).toHaveBeenCalledTimes(2)
+  expect(prismaMock.$executeRaw.mock.calls[1][1]).toBe(JSON.stringify(["product", "device", "192.0.2.1"]))
+  expect(aggregate.mock.calls[0][0].where.OR).toEqual([
+    { email: "buyer@example.com" },
+    { fingerprintHash: "device", clientIp: "192.0.2.1" },
+  ])
+})
 
-    it("count=1, limitQuantity=1 → blocked", async () => {
-      prismaMock.order.count.mockResolvedValue(1)
-      prismaMock.order.findFirst.mockResolvedValue({
-        orderNo: "order-uuid",
-        email: "user@example.com",
-      } as any)
+it("does not match by fingerprint alone when the IP is unknown", async () => {
+  const aggregate = mockPurchasedUnits(0)
 
-      const result = await checkPurchaseLimit(BASE_PARAMS)
+  await enforcePurchaseLimit(prismaMock, { ...BASE_PARAMS, fingerprintHash: "device", clientIp: "unknown" })
 
-      expect(result.blocked).toBe(true)
-    })
+  expect(prismaMock.$executeRaw).toHaveBeenCalledTimes(1)
+  expect(aggregate.mock.calls[0][0].where.OR).toEqual([{ email: "buyer@example.com" }])
+})
 
-    it("count=1, limitQuantity=2 → not blocked", async () => {
-      prismaMock.order.count.mockResolvedValue(1)
+it("reports the remaining units when the buyer requests too many", async () => {
+  mockPurchasedUnits(2)
 
-      const result = await checkPurchaseLimit({ ...BASE_PARAMS, limitQuantity: 2 })
+  await expect(enforcePurchaseLimit(prismaMock, { ...BASE_PARAMS, quantity: 2 }))
+    .rejects.toThrow("本次最多可买 1 件")
+  expect(prismaMock.order.findFirst).not.toHaveBeenCalled()
+})
 
-      expect(result.blocked).toBe(false)
-    })
+it("only looks up an existing order number for the same email", async () => {
+  mockPurchasedUnits(3)
+  const findFirst = prismaMock.order.findFirst as jest.Mock
+  findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ orderNo: "own-order" })
+  const params = { ...BASE_PARAMS, fingerprintHash: "device" }
 
-    it("count=2, limitQuantity=2 → blocked", async () => {
-      prismaMock.order.count.mockResolvedValue(2)
-      prismaMock.order.findFirst.mockResolvedValue({
-        orderNo: "order-uuid",
-        email: "user@example.com",
-      } as any)
-
-      const result = await checkPurchaseLimit({ ...BASE_PARAMS, limitQuantity: 2 })
-
-      expect(result.blocked).toBe(true)
-    })
-
-    it("error message includes limitQuantity and count", async () => {
-      prismaMock.order.count.mockResolvedValue(3)
-      prismaMock.order.findFirst.mockResolvedValue({
-        orderNo: "uuid",
-        email: "user@example.com",
-      } as any)
-
-      const result = await checkPurchaseLimit({ ...BASE_PARAMS, limitQuantity: 2 })
-
-      expect(result.message).toContain("2")
-      expect(result.message).toContain("3")
-    })
-  })
-
-  describe("orderNo security", () => {
-    it("blocked, email matches → orderNo exposed", async () => {
-      prismaMock.order.count.mockResolvedValue(1)
-      prismaMock.order.findFirst.mockResolvedValue({
-        orderNo: "own-uuid",
-        email: "user@example.com",
-      } as any)
-
-      const result = await checkPurchaseLimit(BASE_PARAMS)
-
-      expect(result.orderNo).toBe("own-uuid")
-    })
-
-    it("blocked, email differs (fingerprint/IP match) → orderNo not exposed", async () => {
-      prismaMock.order.count.mockResolvedValue(1)
-      prismaMock.order.findFirst.mockResolvedValue({
-        orderNo: "other-uuid",
-        email: "other@example.com",
-      } as any)
-
-      const result = await checkPurchaseLimit(BASE_PARAMS)
-
-      expect(result.orderNo).toBeUndefined()
-    })
-  })
-
-  describe("multi-factor WHERE condition", () => {
-    it("no fingerprint, no IP — only email signal in OR", async () => {
-      prismaMock.order.count.mockResolvedValue(0)
-
-      await checkPurchaseLimit({ ...BASE_PARAMS, fingerprintHash: null, clientIp: "unknown" })
-
-      const call = prismaMock.order.count.mock.calls[0]![0]!
-      const orCondition = (call.where as any).OR as object[]
-      expect(orCondition).toHaveLength(1)
-      expect((orCondition[0] as any).email).toBe("user@example.com")
-    })
-
-    it("fingerprint provided — fingerprint signal requires corroboration (OR sub-condition)", async () => {
-      prismaMock.order.count.mockResolvedValue(0)
-
-      await checkPurchaseLimit({ ...BASE_PARAMS, fingerprintHash: "fp-abc" })
-
-      const call = prismaMock.order.count.mock.calls[0]![0]!
-      const orCondition = (call.where as any).OR as object[]
-      const fpEntry = orCondition.find((c) => (c as any).fingerprintHash === "fp-abc") as any
-      expect(fpEntry).toBeDefined()
-      expect(fpEntry.OR).toBeDefined()
-      expect((fpEntry.OR as object[]).length).toBeGreaterThan(0)
-    })
-
-    it("IP signal requires corroboration — has OR sub-condition with email or fingerprint", async () => {
-      prismaMock.order.count.mockResolvedValue(0)
-
-      await checkPurchaseLimit({ ...BASE_PARAMS, fingerprintHash: "fp-abc" })
-
-      const call = prismaMock.order.count.mock.calls[0]![0]!
-      const orCondition = (call.where as any).OR as object[]
-      const ipEntry = orCondition.find((c) => (c as any).clientIp === "1.2.3.4") as any
-      expect(ipEntry).toBeDefined()
-      expect(ipEntry.OR).toBeDefined()
-      const ipSubOR = ipEntry.OR as object[]
-      const hasEmail = ipSubOR.some((c) => (c as any).email !== undefined)
-      expect(hasEmail).toBe(true)
-    })
-
-    it("unknown IP — no IP auxiliary signal added", async () => {
-      prismaMock.order.count.mockResolvedValue(0)
-
-      await checkPurchaseLimit({ ...BASE_PARAMS, clientIp: "unknown" })
-
-      const call = prismaMock.order.count.mock.calls[0]![0]!
-      const orCondition = (call.where as any).OR as object[]
-      const hasIp = orCondition.some((c) => (c as any).clientIp !== undefined)
-      expect(hasIp).toBe(false)
-    })
-
-    it("WHERE always filters productId and status=COMPLETED", async () => {
-      prismaMock.order.count.mockResolvedValue(0)
-
-      await checkPurchaseLimit(BASE_PARAMS)
-
-      const call = prismaMock.order.count.mock.calls[0]![0]!
-      expect((call.where as any).productId).toBe("prod_1")
-      expect((call.where as any).status).toBe("COMPLETED")
-    })
-
-    it("email is lowercased before use in WHERE", async () => {
-      prismaMock.order.count.mockResolvedValue(0)
-
-      await checkPurchaseLimit({ ...BASE_PARAMS, email: "USER@Example.COM" })
-
-      const call = prismaMock.order.count.mock.calls[0]![0]!
-      const orCondition = (call.where as any).OR as object[]
-      const emailEntry = orCondition.find((c) => (c as any).email !== undefined) as any
-      expect(emailEntry.email).toBe("user@example.com")
-    })
-  })
+  await expect(enforcePurchaseLimit(prismaMock, params)).rejects.toBeInstanceOf(PurchaseLimitError)
+  expect(findFirst).toHaveBeenCalledWith(expect.objectContaining({
+    where: expect.objectContaining({ email: "buyer@example.com" }),
+  }))
+  await expect(enforcePurchaseLimit(prismaMock, params)).rejects.toMatchObject({ orderNo: "own-order" })
 })

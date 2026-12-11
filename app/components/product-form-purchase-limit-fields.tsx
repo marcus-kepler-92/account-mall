@@ -32,7 +32,7 @@ export function ProductFormPurchaseLimitFields() {
                             <div className="space-y-0.5">
                                 <FormLabel>启用限购</FormLabel>
                                 <FormDescription>
-                                    开启后，同一用户（邮箱 / 指纹 / IP 识别）最多购买指定次数
+                                    同一邮箱，或浏览器指纹和 IP 均匹配时，按此商品的订单件数累计
                                 </FormDescription>
                             </div>
                             <FormControl>
@@ -66,7 +66,7 @@ export function ProductFormPurchaseLimitFields() {
                                             }
                                         />
                                     </FormControl>
-                                    <FormDescription>每位用户最多可购买的次数</FormDescription>
+                                    <FormDescription>每位用户最多可购买的件数。待支付订单也占用额度，订单关闭或退款后释放。</FormDescription>
                                     <FormMessage />
                                 </FormItem>
                             )}

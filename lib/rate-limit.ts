@@ -1,9 +1,13 @@
 import { RateLimiterMemory } from "rate-limiter-flexible"
 import { NextRequest } from "next/server"
 import { config } from "@/lib/config"
+import { Ratelimit } from "@upstash/ratelimit"
+import { redis } from "@/lib/upstash-redis"
 
 const ORDER_CREATE_POINTS = config.orderRateLimitPoints
+const ORDER_FINGERPRINT_POINTS = config.orderFingerprintRateLimitPoints ?? 3
 const ORDER_CREATE_DURATION = 60 // 1 minute
+const ORDER_REDIS_TIMEOUT_MS = 750
 const QUERY_LIMIT_POINTS = config.orderQueryRateLimitPoints
 const QUERY_LIMIT_DURATION = 60
 
@@ -11,6 +15,26 @@ const orderCreateLimiter = new RateLimiterMemory({
     points: ORDER_CREATE_POINTS,
     duration: ORDER_CREATE_DURATION,
 })
+
+const orderFingerprintLimiter = new RateLimiterMemory({
+    points: ORDER_FINGERPRINT_POINTS,
+    duration: ORDER_CREATE_DURATION,
+})
+
+const sharedOrderLimits = redis && config.nodeEnv === "production" ? {
+    ip: new Ratelimit({
+        redis,
+        limiter: Ratelimit.slidingWindow(ORDER_CREATE_POINTS, "1 m"),
+        prefix: "orders:create:ip",
+        timeout: ORDER_REDIS_TIMEOUT_MS,
+    }),
+    fingerprint: new Ratelimit({
+        redis,
+        limiter: Ratelimit.slidingWindow(ORDER_FINGERPRINT_POINTS, "1 m"),
+        prefix: "orders:create:fingerprint",
+        timeout: ORDER_REDIS_TIMEOUT_MS,
+    }),
+} : null
 
 const orderQueryLimiter = new RateLimiterMemory({
     points: QUERY_LIMIT_POINTS,
@@ -49,19 +73,38 @@ export function getClientIp(request: NextRequest): string {
  * Returns null if allowed, or Response (429) if rate limited.
  * Skipped in development (no 风控).
  */
-export async function checkOrderCreateRateLimit(request: NextRequest): Promise<Response | null> {
+export async function checkOrderCreateRateLimit(
+    request: NextRequest,
+    fingerprintHash?: string | null,
+): Promise<Response | null> {
     if (config.nodeEnv === "development") return null
-    const key = getClientIp(request)
-    if (key === "unknown") return null
-    try {
-        await orderCreateLimiter.consume(key)
-        return null
-    } catch {
-        return new Response(
-            JSON.stringify({ error: "Too many orders. Please try again later." }),
-            { status: 429, headers: { "Content-Type": "application/json" } },
-        )
+    const ip = getClientIp(request)
+    const checks = []
+    if (ip !== "unknown") {
+        checks.push(consumeOrderAttempt(ip, orderCreateLimiter, sharedOrderLimits?.ip))
     }
+    if (fingerprintHash) {
+        checks.push(consumeOrderAttempt(fingerprintHash, orderFingerprintLimiter, sharedOrderLimits?.fingerprint))
+    }
+    if ((await Promise.all(checks)).every(Boolean)) return null
+
+    return Response.json(
+        { error: "Too many orders. Please try again later." },
+        { status: 429 },
+    )
+}
+
+async function consumeOrderAttempt(key: string, local: RateLimiterMemory, shared?: Ratelimit) {
+    const fallback = local.consume(key).then(() => true, () => false)
+    if (shared) {
+        try {
+            const result = await shared.limit(key)
+            if (result.reason !== "timeout") return result.success
+        } catch {
+            // Use the local counter, including attempts seen before the outage.
+        }
+    }
+    return fallback
 }
 
 /**
@@ -162,24 +205,6 @@ export async function checkDistributorInviteRateLimit(userId: string): Promise<R
             JSON.stringify({ error: "邀请发送过于频繁，请稍后再试。" }),
             { status: 429, headers: { "Content-Type": "application/json" } },
         )
-    }
-}
-
-/** Turnstile 降级路径（无 token 仅 fingerprint）：每 IP 每 10 分钟最多 2 次 */
-const TURNSTILE_FALLBACK_POINTS = 2
-const TURNSTILE_FALLBACK_DURATION = 600
-const turnstileFallbackLimiter = new RateLimiterMemory({
-    points: TURNSTILE_FALLBACK_POINTS,
-    duration: TURNSTILE_FALLBACK_DURATION,
-})
-
-export async function checkTurnstileFallbackRateLimit(ip: string): Promise<boolean> {
-    if (ip === "unknown") return false
-    try {
-        await turnstileFallbackLimiter.consume(ip)
-        return true
-    } catch {
-        return false
     }
 }
 

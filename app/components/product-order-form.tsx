@@ -511,7 +511,6 @@ export function ProductOrderForm({
                             type="submit"
                             disabled={
                                 !inStock ||
-                                !fingerprintHash ||
                                 form.formState.isSubmitting ||
                                 manualVariantMissing ||
                                 (requireTurnstile && turnstileStatus !== "ready" && turnstileStatus !== "unsupported")

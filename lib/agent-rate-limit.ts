@@ -1,21 +1,7 @@
 import { Ratelimit } from "@upstash/ratelimit"
-import { Redis } from "@upstash/redis"
-import { config } from "@/lib/config"
+import { redis } from "@/lib/upstash-redis"
 
-/**
- * Redis client for agent rate limiting + quota counters.
- * Returns null when Upstash is not configured (local dev without
- * Upstash Marketplace integration); callers must handle null gracefully.
- */
-function createRedis(): Redis | null {
-  if (!config.upstashRedisRestUrl || !config.upstashRedisRestToken) return null
-  return new Redis({
-    url: config.upstashRedisRestUrl,
-    token: config.upstashRedisRestToken,
-  })
-}
-
-export const redis = createRedis()
+export { redis }
 
 export type LimiterKey = "chatIp" | "chatSession" | "chatFp" | "csReverse"
 

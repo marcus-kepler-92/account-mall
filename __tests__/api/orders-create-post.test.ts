@@ -24,7 +24,6 @@ jest.mock("better-auth/crypto", () => ({
 jest.mock("@/lib/rate-limit", () => ({
   __esModule: true,
   checkOrderCreateRateLimit: jest.fn().mockResolvedValue(null),
-  checkTurnstileFallbackRateLimit: jest.fn().mockResolvedValue(true),
   getClientIp: jest.fn().mockReturnValue("127.0.0.1"),
   MAX_PENDING_ORDERS_PER_IP: 3,
 }));
@@ -35,7 +34,6 @@ jest.mock("@/lib/get-payment-url", () => ({
 
 jest.mock("@/lib/config", () => {
   const mock = {
-    turnstileSecretKey: undefined as string | undefined,
     nodeEnv: "test" as string,
     siteUrl: "http://localhost:3000",
     basePromoDiscountPercent: 5,
@@ -43,10 +41,6 @@ jest.mock("@/lib/config", () => {
   (global as { __configMock?: typeof mock }).__configMock = mock;
   return { config: mock, getConfig: () => mock };
 });
-
-jest.mock("@/lib/turnstile", () => ({
-  verifyTurnstileToken: jest.fn(),
-}));
 
 jest.mock("@/lib/complete-pending-order", () => ({
   completePendingOrder: jest.fn(),
@@ -59,9 +53,11 @@ jest.mock("@/lib/order-success-token", () => ({
 function createJsonRequest(
   body: unknown,
   cookies?: { get: (name: string) => { value: string } | undefined },
+  headers = new Headers({ origin: "http://localhost:3000", "sec-fetch-site": "same-origin" }),
 ): NextRequest {
   return {
     json: async () => body,
+    headers,
     cookies: cookies ?? { get: () => undefined },
   } as unknown as NextRequest;
 }
@@ -79,7 +75,6 @@ describe("POST /api/orders (create order)", () => {
     return (
       global as {
         __configMock?: {
-          turnstileSecretKey?: string;
           nodeEnv?: string;
           siteUrl?: string;
         };
@@ -89,7 +84,7 @@ describe("POST /api/orders (create order)", () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    getConfigMock().turnstileSecretKey = undefined;
+    getConfigMock().siteUrl = "http://localhost:3000";
     (prismaMock.$transaction as jest.Mock).mockReset();
   });
 
@@ -499,11 +494,11 @@ describe("POST /api/orders (create order)", () => {
     expect(mockTx.card.findMany).toHaveBeenCalledWith({
       where: { productId: "prod_1", status: "UNSOLD" },
       take: 2,
-      orderBy: { createdAt: "asc" },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       select: { id: true },
     });
     expect(mockTx.card.updateMany).toHaveBeenCalledWith({
-      where: { id: { in: ["card_1", "card_2"] } },
+      where: { id: { in: ["card_1", "card_2"] }, status: "UNSOLD" },
       data: { status: "RESERVED", orderId: "order_new" },
     });
   });
@@ -942,7 +937,11 @@ describe("POST /api/orders (create order)", () => {
     getConfigMock().nodeEnv = "test";
   });
 
-  it("throws when reservation finds insufficient cards during transaction", async () => {
+  it.each([
+    ["selection", 409, 1],
+    ["update", 409, 3],
+    ["retry", 200, 2],
+  ])("handles a stock race during %s", async (stage, expectedStatus, expectedTransactions) => {
     prismaMock.product.findUnique.mockResolvedValueOnce({
       id: "prod_1",
       name: "Test",
@@ -995,23 +994,28 @@ describe("POST /api/orders (create order)", () => {
         }),
       },
       card: {
-        findMany: jest.fn().mockResolvedValue([{ id: "card_1" }]),
+        findMany: jest.fn().mockResolvedValue(
+          stage === "selection" ? [{ id: "card_1" }] : [{ id: "card_1" }, { id: "card_2" }],
+        ),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
     };
+    if (stage === "retry") {
+      mockTx.card.updateMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValue({ count: 2 });
+    }
     (prismaMock.$transaction as jest.Mock).mockImplementation(
       (cb: (tx: unknown) => Promise<unknown>) => cb(mockTx),
     );
-    await expect(
-      POST(
+    const response = await POST(
         createJsonRequest({
           productId: "prod_1",
           email: "user@example.com",
           orderPassword: "password123",
           quantity: 2,
         }),
-      ),
-    ).rejects.toThrow("Insufficient stock during reservation");
+    );
+    expect(response.status).toBe(expectedStatus);
+    expect(prismaMock.$transaction).toHaveBeenCalledTimes(expectedTransactions);
   });
 
   it("returns 500 when order creation hits P2002 unique constraint exhausts retries", async () => {
@@ -1084,7 +1088,7 @@ describe("POST /api/orders (create order)", () => {
     expect(prismaMock.product.findUnique).not.toHaveBeenCalled();
   });
 
-  it("returns 400 when IP has too many PENDING orders", async () => {
+  it("returns 429 when IP has too many PENDING orders", async () => {
     prismaMock.order.count.mockResolvedValueOnce(3);
     prismaMock.product.findUnique.mockResolvedValueOnce({
       id: "prod_1",
@@ -1118,275 +1122,54 @@ describe("POST /api/orders (create order)", () => {
         quantity: 1,
       }),
     );
-    expect(res.status).toBe(400);
+    expect(res.status).toBe(429);
     const data = await res.json();
     expect(data.error).toMatch(/unpaid order|expire/);
     expect(prismaMock.$transaction).not.toHaveBeenCalled();
   });
 
-  describe("Turnstile verification", () => {
-    it("returns 400 when Turnstile is configured but token is missing", async () => {
-      getConfigMock().turnstileSecretKey = "test-secret";
-      const res = await POST(
-        createJsonRequest({
+  describe("production storefront origin", () => {
+    it.each([
+      {},
+      { origin: "https://another.example.com", "sec-fetch-site": "cross-site" },
+      { origin: "http://localhost:3000", "sec-fetch-site": "cross-site" },
+    ])("rejects invalid storefront request headers before accessing the database (%j)", async (headers) => {
+      const config = getConfigMock();
+      const originalEnvironment = config.nodeEnv;
+      config.nodeEnv = "production";
+      try {
+        const response = await POST(createJsonRequest({
           productId: "prod_1",
           email: "user@example.com",
           orderPassword: "password123",
           quantity: 1,
-        }),
-      );
-      const data = await res.json();
-      expect(res.status).toBe(400);
-      expect(data.error).toContain("安全验证");
-      const { verifyTurnstileToken } = require("@/lib/turnstile");
-      expect(verifyTurnstileToken).not.toHaveBeenCalled();
+          promoCode: "PROMO1",
+        }, undefined, new Headers(headers as Record<string, string>)));
+        expect(response.status).toBe(403);
+        expect(prismaMock.user.findFirst).not.toHaveBeenCalled();
+        expect(prismaMock.product.findUnique).not.toHaveBeenCalled();
+      } finally {
+        config.nodeEnv = originalEnvironment;
+      }
     });
 
-    it("returns 400 when Turnstile is configured but token is empty string", async () => {
-      getConfigMock().turnstileSecretKey = "test-secret";
-      const res = await POST(
-        createJsonRequest({
+    it("allows storefront requests without optional fetch metadata", async () => {
+      const config = getConfigMock();
+      const originalEnvironment = config.nodeEnv;
+      config.nodeEnv = "production";
+      prismaMock.product.findUnique.mockResolvedValueOnce(null);
+      try {
+        const response = await POST(createJsonRequest({
           productId: "prod_1",
           email: "user@example.com",
           orderPassword: "password123",
           quantity: 1,
-          turnstileToken: "   ",
-        }),
-      );
-      const data = await res.json();
-      expect(res.status).toBe(400);
-      expect(data.error).toContain("安全验证");
-    });
-
-    it("returns 400 when Turnstile verification fails", async () => {
-      getConfigMock().turnstileSecretKey = "test-secret";
-      const { verifyTurnstileToken } = require("@/lib/turnstile");
-      (verifyTurnstileToken as jest.Mock).mockResolvedValueOnce({
-        success: false,
-        "error-codes": ["invalid-input-response"],
-      });
-      const res = await POST(
-        createJsonRequest({
-          productId: "prod_1",
-          email: "user@example.com",
-          orderPassword: "password123",
-          quantity: 1,
-          turnstileToken: "bad-token",
-        }),
-      );
-      const data = await res.json();
-      expect(res.status).toBe(400);
-      expect(data.error).toMatch(/安全验证|重试/);
-      expect(verifyTurnstileToken).toHaveBeenCalledWith(
-        "bad-token",
-        "test-secret",
-        "127.0.0.1",
-      );
-      expect(prismaMock.$transaction).not.toHaveBeenCalled();
-    });
-
-    it("returns 400 when Turnstile verification returns timeout-or-duplicate", async () => {
-      getConfigMock().turnstileSecretKey = "test-secret";
-      const { verifyTurnstileToken } = require("@/lib/turnstile");
-      (verifyTurnstileToken as jest.Mock).mockResolvedValueOnce({
-        success: false,
-        "error-codes": ["timeout-or-duplicate"],
-      });
-      const res = await POST(
-        createJsonRequest({
-          productId: "prod_1",
-          email: "user@example.com",
-          orderPassword: "password123",
-          quantity: 1,
-          turnstileToken: "expired-token",
-        }),
-      );
-      const data = await res.json();
-      expect(res.status).toBe(400);
-      expect(data.error).toMatch(/过期|重新提交/);
-    });
-
-    it("allows order when Turnstile token is missing but fingerprintHash is present (graceful degradation)", async () => {
-      getConfigMock().turnstileSecretKey = "test-secret";
-      prismaMock.product.findUnique.mockResolvedValueOnce({
-        id: "prod_1",
-        name: "Test",
-        slug: "test",
-        summary: null,
-        description: null,
-        image: null,
-        price: new Prisma.Decimal("50"),
-        maxQuantity: 5,
-        status: "ACTIVE",
-        productType: "NORMAL",
-        sourceUrl: null,
-        validityHours: null,
-        allowAccountSwitch: true,
-        accountSwitchLimit: 1,
-        riskWarningEnabled: false,
-        riskWarningTitle: null,
-        riskWarningContent: null,
-        riskWarningCountdown: null,
-        riskWarningConfirmText: null,
-        sortOrder: 0,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      });
-      prismaMock.card.count.mockResolvedValueOnce(3);
-      prismaMock.order.count.mockResolvedValueOnce(0);
-      const createdOrder = {
-        id: "order_new",
-        orderNo: "550e8400-e29b-41d4-a716-446655440000",
-        productId: "prod_1",
-        distributorId: null,
-        email: "user@example.com",
-        passwordHash: "hashed-password",
-        quantity: 1,
-        amount: new Prisma.Decimal("50"),
-        discountPercentApplied: null,
-        productNameSnapshot: null,
-        status: "PENDING",
-        paidAt: null,
-        expiresAt: null,
-        promoCode: null,
-        paymentMethod: "alipay",
-        clientIp: null,
-        fingerprintHash: null,
-        exitDiscountMeta: null,
-        switchAccountCount: 0,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      };
-      const mockTx = {
-        order: {
-          create: jest.fn().mockResolvedValue(createdOrder),
-        },
-        card: {
-          findMany: jest.fn().mockResolvedValue([{ id: "card_1" }]),
-          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-        },
-      };
-      (prismaMock.$transaction as jest.Mock).mockImplementation(
-        (cb: (tx: unknown) => Promise<unknown>) => cb(mockTx),
-      );
-
-      const res = await POST(
-        createJsonRequest({
-          productId: "prod_1",
-          email: "user@example.com",
-          orderPassword: "password123",
-          quantity: 1,
-          fingerprintHash: "abc123fingerprint",
-        }),
-      );
-
-      expect(res.status).toBe(200);
-      const { verifyTurnstileToken } = require("@/lib/turnstile");
-      expect(verifyTurnstileToken).not.toHaveBeenCalled();
-    });
-
-    it("rejects order when both Turnstile token and fingerprintHash are missing", async () => {
-      getConfigMock().turnstileSecretKey = "test-secret";
-      const res = await POST(
-        createJsonRequest({
-          productId: "prod_1",
-          email: "user@example.com",
-          orderPassword: "password123",
-          quantity: 1,
-        }),
-      );
-      const data = await res.json();
-      expect(res.status).toBe(400);
-      expect(data.error).toContain("安全验证");
-    });
-
-    it("creates order when Turnstile is configured and token verification succeeds", async () => {
-      getConfigMock().turnstileSecretKey = "test-secret";
-      const { verifyTurnstileToken } = require("@/lib/turnstile");
-      (verifyTurnstileToken as jest.Mock).mockResolvedValueOnce({
-        success: true,
-      });
-      prismaMock.product.findUnique.mockResolvedValueOnce({
-        id: "prod_1",
-        name: "Test",
-        slug: "test",
-        summary: null,
-        description: null,
-        image: null,
-        price: new Prisma.Decimal("50"),
-        maxQuantity: 5,
-        status: "ACTIVE",
-        productType: "NORMAL",
-        sourceUrl: null,
-        validityHours: null,
-        allowAccountSwitch: true,
-        accountSwitchLimit: 1,
-        riskWarningEnabled: false,
-        riskWarningTitle: null,
-        riskWarningContent: null,
-        riskWarningCountdown: null,
-        riskWarningConfirmText: null,
-        sortOrder: 0,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      });
-      prismaMock.card.count.mockResolvedValueOnce(3);
-      prismaMock.order.count.mockResolvedValueOnce(0);
-      const createdOrder = {
-        id: "order_new",
-        orderNo: "550e8400-e29b-41d4-a716-446655440000",
-        productId: "prod_1",
-        distributorId: null,
-        email: "user@example.com",
-        passwordHash: "hashed-password",
-        quantity: 1,
-        amount: new Prisma.Decimal("50"),
-        discountPercentApplied: null,
-        productNameSnapshot: null,
-        status: "PENDING",
-        paidAt: null,
-        expiresAt: null,
-        promoCode: null,
-        paymentMethod: "alipay",
-        clientIp: null,
-        fingerprintHash: null,
-        exitDiscountMeta: null,
-        switchAccountCount: 0,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      };
-      const mockTx = {
-        order: {
-          create: jest.fn().mockResolvedValue(createdOrder),
-        },
-        card: {
-          findMany: jest.fn().mockResolvedValue([{ id: "card_1" }]),
-          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-        },
-      };
-      (prismaMock.$transaction as jest.Mock).mockImplementation(
-        (cb: (tx: unknown) => Promise<unknown>) => cb(mockTx),
-      );
-
-      const res = await POST(
-        createJsonRequest({
-          productId: "prod_1",
-          email: "user@example.com",
-          orderPassword: "password123",
-          quantity: 1,
-          turnstileToken: "valid-token",
-        }),
-      );
-      const data = await res.json();
-
-      expect(res.status).toBe(200);
-      expect(data.orderNo).toBe(createdOrder.orderNo);
-      expect(verifyTurnstileToken).toHaveBeenCalledWith(
-        "valid-token",
-        "test-secret",
-        "127.0.0.1",
-      );
-      expect(mockTx.order.create).toHaveBeenCalled();
+        }, undefined, new Headers({ origin: "http://localhost:3000" })));
+        expect(response.status).toBe(404);
+        expect(prismaMock.product.findUnique).toHaveBeenCalled();
+      } finally {
+        config.nodeEnv = originalEnvironment;
+      }
     });
   });
 
@@ -1825,6 +1608,93 @@ describe("POST /api/orders (create order)", () => {
       await POST(createJsonRequest(makeNormalOrderBody()));
 
       expect(captureRef.data?.fingerprintHash).toBeUndefined();
+    });
+
+    it("keeps concurrent paid orders within the shared pending limit", async () => {
+      const config = getConfigMock();
+      const originalEnvironment = config.nodeEnv;
+      config.nodeEnv = "production";
+      const orderCount = prismaMock.order.count as jest.Mock;
+      let pending = 2;
+      let queue = Promise.resolve();
+      orderCount.mockImplementation(async () => pending);
+      prismaMock.product.findUnique.mockResolvedValue(makeNormalProduct() as any);
+      prismaMock.card.count.mockResolvedValue(5);
+      (prismaMock.$transaction as jest.Mock).mockImplementation(async (run) => {
+        let unlock: (() => void) | undefined;
+        const tx = {
+          $executeRaw: async () => {
+            const previous = queue;
+            queue = new Promise<void>((resolve) => { unlock = resolve; });
+            await previous;
+            return 1;
+          },
+          order: {
+            count: orderCount,
+            create: async () => {
+              pending++;
+              return { id: "order", orderNo: "order", amount: 100 };
+            },
+          },
+          card: {
+            findMany: async () => [{ id: "card" }],
+            updateMany: async () => ({ count: 1 }),
+          },
+        };
+        try {
+          return await run(tx);
+        } finally {
+          unlock?.();
+        }
+      });
+      try {
+        const responses = await Promise.all([
+          POST(createJsonRequest(makeNormalOrderBody({ email: "first@example.com" }))),
+          POST(createJsonRequest(makeNormalOrderBody({ email: "second@example.com" }))),
+        ]);
+        expect(responses.map((response) => response.status).sort()).toEqual([200, 429]);
+        expect(pending).toBe(3);
+        expect(prismaMock.$transaction).toHaveBeenCalledWith(
+          expect.any(Function),
+          { isolationLevel: "ReadCommitted" },
+        );
+      } finally {
+        config.nodeEnv = originalEnvironment;
+        orderCount.mockReset();
+      }
+    });
+
+    it("checks total pending units for the fingerprint independently of email and IP", async () => {
+      const config = getConfigMock();
+      const originalEnvironment = config.nodeEnv;
+      config.nodeEnv = "production";
+      prismaMock.product.findUnique.mockResolvedValue(makeNormalProduct() as any);
+      prismaMock.order.count.mockResolvedValueOnce(0);
+      prismaMock.card.count.mockResolvedValue(5);
+      const tx = {
+        $executeRaw: jest.fn().mockResolvedValue(1),
+        order: {
+          count: jest.fn().mockResolvedValue(0),
+          aggregate: jest.fn().mockResolvedValue({ _sum: { quantity: 9 } }),
+          create: jest.fn(),
+        },
+      };
+      (prismaMock.$transaction as jest.Mock).mockImplementation(async (run) => run(tx));
+      try {
+        const response = await POST(createJsonRequest(makeNormalOrderBody({
+          email: "another@example.com",
+          fingerprintHash: "fingerprint",
+          quantity: 2,
+        })));
+        expect(response.status).toBe(429);
+        expect(tx.order.aggregate).toHaveBeenCalledWith({
+          where: { productId: "prod_normal", fingerprintHash: "fingerprint", status: "PENDING" },
+          _sum: { quantity: true },
+        });
+        expect(tx.order.create).not.toHaveBeenCalled();
+      } finally {
+        config.nodeEnv = originalEnvironment;
+      }
     });
   });
 });

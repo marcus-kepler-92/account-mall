@@ -24,7 +24,6 @@ jest.mock("better-auth/crypto", () => ({
 jest.mock("@/lib/rate-limit", () => ({
   __esModule: true,
   checkOrderCreateRateLimit: jest.fn().mockResolvedValue(null),
-  checkTurnstileFallbackRateLimit: jest.fn().mockResolvedValue(true),
   getClientIp: jest.fn().mockReturnValue("1.2.3.4"),
   MAX_PENDING_ORDERS_PER_IP: 3,
 }))
@@ -35,7 +34,6 @@ jest.mock("@/lib/get-payment-url", () => ({
 
 jest.mock("@/lib/config", () => {
   const mock = {
-    turnstileSecretKey: undefined as string | undefined,
     nodeEnv: "test" as string,
     siteUrl: "http://localhost:3000",
     basePromoDiscountPercent: 5,
@@ -48,16 +46,12 @@ jest.mock("@/lib/config", () => {
   return { config: mock, getConfig: () => mock }
 })
 
-jest.mock("@/lib/turnstile", () => ({ verifyTurnstileToken: jest.fn() }))
 jest.mock("@/lib/complete-pending-order", () => ({ completePendingOrder: jest.fn() }))
 jest.mock("@/lib/order-success-token", () => ({
   createOrderSuccessToken: jest.fn().mockReturnValue("mock-token"),
 }))
 jest.mock("@/lib/scrape-shared-accounts", () => ({
   scrapeMultipleUrls: jest.fn().mockResolvedValue([]),
-}))
-jest.mock("@/lib/turnstile-policy", () => ({
-  isStorefrontTurnstileEnforced: jest.fn().mockReturnValue(false),
 }))
 jest.mock("@/lib/exit-discount", () => ({
   verifyExitDiscountToken: jest.fn().mockReturnValue({ valid: false }),
@@ -151,187 +145,142 @@ describe("POST /api/orders — purchase limit check", () => {
     prismaMock.user.findFirst.mockResolvedValue(null)
   })
 
-  describe("NORMAL product — purchaseLimitEnabled=false", () => {
-    it("limit disabled → proceeds without purchase limit count query", async () => {
-      prismaMock.product.findUnique.mockResolvedValue(makeNormalProduct({ purchaseLimitEnabled: false }))
-      prismaMock.order.count.mockResolvedValue(0) // pending IP check
-      prismaMock.card.count.mockResolvedValue(5)
-      prismaMock.$transaction.mockResolvedValue({
-        id: "o1",
-        orderNo: "uuid-1",
-        amount: new Prisma.Decimal("29.90"),
-      })
+  function mockOrderTransaction(used: number, ownOrderNo?: string) {
+    const create = jest.fn().mockResolvedValue({ id: "order-id", orderNo: "order-no", amount: 29.9 })
+    const tx = {
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      order: {
+        aggregate: jest.fn().mockResolvedValue({ _sum: { quantity: used } }),
+        findFirst: jest.fn().mockResolvedValue(ownOrderNo ? { orderNo: ownOrderNo } : null),
+        create,
+      },
+      card: {
+        findMany: jest.fn().mockResolvedValue([{ id: "card" }]),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        create: jest.fn().mockResolvedValue({ id: "card" }),
+      },
+    }
+    ;(prismaMock.$transaction as jest.Mock).mockImplementation((run) => run(tx))
+    return tx
+  }
 
-      const res = await POST(makeRequest(BASE_BODY))
+  it("does not query product quota when the limit is disabled", async () => {
+    prismaMock.product.findUnique.mockResolvedValue(makeNormalProduct())
+    prismaMock.order.count.mockResolvedValue(0)
+    prismaMock.card.count.mockResolvedValue(1)
+    const tx = mockOrderTransaction(0)
 
-      expect(res.status).not.toBe(429)
-      // Only 1 count call (pending IP check), not 2
-      expect(prismaMock.order.count).toHaveBeenCalledTimes(1)
-    })
+    const response = await POST(makeRequest(BASE_BODY))
+
+    expect(response.status).toBe(200)
+    expect(tx.order.aggregate).not.toHaveBeenCalled()
   })
 
-  describe("NORMAL product — purchaseLimitEnabled=true, limitQuantity=1", () => {
-    it("no previous orders → proceeds (count=0 for purchase limit)", async () => {
-      prismaMock.product.findUnique.mockResolvedValue(
-        makeNormalProduct({ purchaseLimitEnabled: true, purchaseLimitQuantity: 1 }),
-      )
-      prismaMock.order.count
-        .mockResolvedValueOnce(0) // pending IP check
-        .mockResolvedValueOnce(0) // purchase limit: no previous COMPLETED orders
-      prismaMock.card.count.mockResolvedValue(5)
-      prismaMock.$transaction.mockResolvedValue({
-        id: "o1",
-        orderNo: "uuid-1",
-        amount: new Prisma.Decimal("29.90"),
-      })
+  it("lets an order use the last available unit", async () => {
+    prismaMock.product.findUnique.mockResolvedValue(
+      makeNormalProduct({ purchaseLimitEnabled: true, purchaseLimitQuantity: 2 }),
+    )
+    prismaMock.card.count.mockResolvedValue(1)
+    const tx = mockOrderTransaction(1)
 
-      const res = await POST(makeRequest(BASE_BODY))
+    const response = await POST(makeRequest(BASE_BODY))
 
-      expect(res.status).not.toBe(429)
-    })
-
-    it("1 previous COMPLETED order → 429 with limit message", async () => {
-      prismaMock.product.findUnique.mockResolvedValue(
-        makeNormalProduct({ purchaseLimitEnabled: true, purchaseLimitQuantity: 1 }),
-      )
-      prismaMock.order.count
-        .mockResolvedValueOnce(0) // pending IP check
-        .mockResolvedValueOnce(1) // purchase limit: 1 existing
-      prismaMock.order.findFirst.mockResolvedValue({
-        orderNo: "prev-order-uuid",
-        email: "user@example.com",
-      } as any)
-
-      const res = await POST(makeRequest(BASE_BODY))
-      const data = await res.json()
-
-      expect(res.status).toBe(429)
-      expect(data.error).toContain("限购")
-    })
-
-    it("blocked with own email → response includes orderNo", async () => {
-      prismaMock.product.findUnique.mockResolvedValue(
-        makeNormalProduct({ purchaseLimitEnabled: true, purchaseLimitQuantity: 1 }),
-      )
-      prismaMock.order.count
-        .mockResolvedValueOnce(0) // pending IP check
-        .mockResolvedValueOnce(1) // purchase limit blocked
-      prismaMock.order.findFirst.mockResolvedValue({
-        orderNo: "own-order-uuid",
-        email: "user@example.com",
-      } as any)
-
-      const res = await POST(makeRequest(BASE_BODY))
-      const data = await res.json()
-
-      expect(res.status).toBe(429)
-      expect(data.orderNo).toBe("own-order-uuid")
-    })
-
-    it("blocked via fingerprint (other user email) → response hides orderNo", async () => {
-      prismaMock.product.findUnique.mockResolvedValue(
-        makeNormalProduct({ purchaseLimitEnabled: true, purchaseLimitQuantity: 1 }),
-      )
-      prismaMock.order.count
-        .mockResolvedValueOnce(0) // pending IP check
-        .mockResolvedValueOnce(1) // purchase limit blocked
-      prismaMock.order.findFirst.mockResolvedValue({
-        orderNo: "other-user-uuid",
-        email: "other@example.com",
-      } as any)
-
-      const res = await POST(makeRequest({ ...BASE_BODY, fingerprintHash: "fp-shared" }))
-      const data = await res.json()
-
-      expect(res.status).toBe(429)
-      expect(data.orderNo).toBeUndefined()
-    })
+    expect(response.status).toBe(200)
+    expect(tx.order.create).toHaveBeenCalledTimes(1)
+    expect(prismaMock.$transaction).toHaveBeenCalledWith(
+      expect.any(Function),
+      { isolationLevel: "ReadCommitted" },
+    )
   })
 
-  describe("NORMAL product — limitQuantity=2", () => {
-    it("1 previous order → not blocked (below limit)", async () => {
+  it.each([
+    [0, 0, 200],
+    [0, 1, 429],
+    [30, 0, 200],
+    [30, 1, 429],
+  ])("checks and creates an auto-fetch order in one transaction (price %s, used %s)", async (price, used, status) => {
+    prismaMock.product.findUnique.mockResolvedValue(makeAutoFetchProduct({
+      price: new Prisma.Decimal(price),
+      purchaseLimitEnabled: true,
+    }))
+    prismaMock.accountBlacklist.findMany.mockResolvedValue([])
+    const { scrapeMultipleUrls } = jest.requireMock("@/lib/scrape-shared-accounts")
+    scrapeMultipleUrls.mockResolvedValue([
+      { account: "fixture@example.com", password: "fixture", region: "US", status: "valid" },
+    ])
+    const tx = mockOrderTransaction(used, "own-test-order")
+
+    const response = await POST(makeRequest({ ...BASE_BODY, productId: "prod_af" }))
+
+    expect(response.status).toBe(status)
+    expect(tx.order.aggregate).toHaveBeenCalled()
+    expect(tx.order.create).toHaveBeenCalledTimes(status === 200 ? 1 : 0)
+    expect(tx.card.create).toHaveBeenCalledTimes(status === 200 ? 1 : 0)
+    if (status === 429) expect((await response.json()).orderNo).toBe("own-test-order")
+  })
+
+  describe("normal product with a two-unit limit", () => {
+    function mockPurchaseTransactions(previousQuantities: number[] = []) {
+      const purchased = [...previousQuantities]
+      const create = jest.fn(async ({ data }: { data: { quantity: number } }) => {
+        purchased.push(data.quantity)
+        return { id: "order-id", orderNo: "order-no", amount: 29.9 }
+      })
+      let lock = Promise.resolve()
       prismaMock.product.findUnique.mockResolvedValue(
         makeNormalProduct({ purchaseLimitEnabled: true, purchaseLimitQuantity: 2 }),
       )
-      prismaMock.order.count
-        .mockResolvedValueOnce(0) // pending IP check
-        .mockResolvedValueOnce(1) // purchase limit: only 1 existing, limit is 2
-      prismaMock.card.count.mockResolvedValue(5)
-      prismaMock.$transaction.mockResolvedValue({
-        id: "o1",
-        orderNo: "uuid-1",
-        amount: new Prisma.Decimal("29.90"),
-      })
-
-      const res = await POST(makeRequest(BASE_BODY))
-
-      expect(res.status).not.toBe(429)
-    })
-
-    it("2 previous orders → blocked", async () => {
-      prismaMock.product.findUnique.mockResolvedValue(
-        makeNormalProduct({ purchaseLimitEnabled: true, purchaseLimitQuantity: 2 }),
-      )
-      prismaMock.order.count
-        .mockResolvedValueOnce(0) // pending IP check
-        .mockResolvedValueOnce(2) // purchase limit: 2 existing = limitQuantity
-      prismaMock.order.findFirst.mockResolvedValue({
-        orderNo: "prev-uuid",
-        email: "user@example.com",
-      } as any)
-
-      const res = await POST(makeRequest(BASE_BODY))
-
-      expect(res.status).toBe(429)
-    })
-  })
-
-  describe("AUTO_FETCH product — purchaseLimitEnabled=true", () => {
-    it("1 previous COMPLETED order → 429", async () => {
-      const { scrapeMultipleUrls } = require("@/lib/scrape-shared-accounts")
-      ;(scrapeMultipleUrls as jest.Mock).mockResolvedValue([])
-
-      prismaMock.product.findUnique.mockResolvedValue(
-        makeAutoFetchProduct({ purchaseLimitEnabled: true, purchaseLimitQuantity: 1 }),
-      )
-      prismaMock.order.count
-        .mockResolvedValueOnce(0) // pending IP check
-        .mockResolvedValueOnce(1) // purchase limit: 1 existing
-      prismaMock.order.findFirst.mockResolvedValue({
-        orderNo: "af-prev-uuid",
-        email: "user@example.com",
-      } as any)
-
-      const res = await POST(makeRequest({ ...BASE_BODY, productId: "prod_af" }))
-
-      expect(res.status).toBe(429)
-    })
-
-    it("0 previous orders → proceeds past limit check to AUTO_FETCH flow", async () => {
-      const { scrapeMultipleUrls } = require("@/lib/scrape-shared-accounts")
-      ;(scrapeMultipleUrls as jest.Mock).mockResolvedValue([
-        { account: "shared@apple.com", password: "Pass123!", region: "US", status: "valid" },
-      ])
-
-      prismaMock.product.findUnique.mockResolvedValue(
-        makeAutoFetchProduct({ purchaseLimitEnabled: true, purchaseLimitQuantity: 1 }),
-      )
-      prismaMock.order.count
-        .mockResolvedValueOnce(0) // pending IP check
-        .mockResolvedValueOnce(0) // purchase limit: no previous
-      prismaMock.accountBlacklist.findMany.mockResolvedValue([])
-      ;(prismaMock.$transaction as jest.Mock).mockImplementation(async (fn: (tx: unknown) => unknown) => {
-        const tx = {
-          order: { create: jest.fn().mockResolvedValue({ id: "o1", orderNo: "uuid-1" }) },
-          card: { create: jest.fn().mockResolvedValue({ id: "c1" }) },
+      prismaMock.order.count.mockResolvedValueOnce(0).mockResolvedValueOnce(previousQuantities.length)
+      prismaMock.order.count.mockResolvedValue(0)
+      prismaMock.card.count.mockResolvedValue(10)
+      ;(prismaMock.$transaction as jest.Mock).mockImplementation(async (run) => {
+        let release: (() => void) | undefined
+        try {
+          return await run({
+            $executeRaw: async () => {
+              const previous = lock
+              lock = new Promise<void>((resolve) => { release = resolve })
+              await previous
+            },
+            order: {
+              aggregate: async () => ({ _sum: { quantity: purchased.reduce((a, b) => a + b, 0) } }),
+              findFirst: async () => null,
+              create,
+            },
+            card: {
+              findMany: async ({ take }: { take: number }) =>
+                Array.from({ length: take }, (_, id) => ({ id: String(id) })),
+              updateMany: async ({ where }: { where: { id: { in: string[] } } }) =>
+                ({ count: where.id.in.length }),
+            },
+          })
+        } finally {
+          release?.()
         }
-        await fn(tx)
-        return { orderNo: "uuid-1" }
       })
+      return create
+    }
 
-      const res = await POST(makeRequest({ ...BASE_BODY, productId: "prod_af" }))
-
-      expect(res.status).toBe(200)
+    it("rejects a first order whose quantity exceeds the limit", async () => {
+      const create = mockPurchaseTransactions()
+      const response = await POST(makeRequest({ ...BASE_BODY, quantity: 3 }))
+      expect(response.status).toBe(429)
+      expect(create).not.toHaveBeenCalled()
     })
+
+    it("counts a previous two-unit order as two units", async () => {
+      const create = mockPurchaseTransactions([2])
+      const response = await POST(makeRequest(BASE_BODY))
+      expect(response.status).toBe(429)
+      expect(create).not.toHaveBeenCalled()
+    })
+
+    it("allows only one concurrent order when both would exceed the remaining units", async () => {
+      const create = mockPurchaseTransactions([1])
+      const responses = await Promise.all([POST(makeRequest(BASE_BODY)), POST(makeRequest(BASE_BODY))])
+      expect(responses.map(({ status }) => status).sort()).toEqual([200, 429])
+      expect(create).toHaveBeenCalledTimes(1)
+    })
+
   })
 })

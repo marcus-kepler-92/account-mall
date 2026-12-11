@@ -5,7 +5,6 @@ import { Suspense } from "react";
 import { unstable_cache } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { config } from "@/lib/config";
-import { isStorefrontTurnstileEnforced } from "@/lib/turnstile-policy";
 import { Zap, Clock, ShieldCheck } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -257,9 +256,6 @@ export default async function ProductDetailPage({
     });
   }
   const priceNumber = Number(product.price);
-  const requireTurnstile =
-    Boolean(process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY) &&
-    isStorefrontTurnstileEnforced();
 
   const productUrl = `${config.siteUrl}/products/${product.slug}`;
   const descriptionPlain = buildProductDescription(product);
@@ -502,7 +498,7 @@ export default async function ProductDetailPage({
                 productType={product.productType}
                 validityHours={product.validityHours}
                 couponEnabled={product.couponEnabled}
-                requireTurnstile={requireTurnstile}
+                requireTurnstile={false}
                 prefilledEmail={prefilledEmail ?? undefined}
                 cs={crossSellDiscountPercent != null ? csToken : null}
                 crossSellDiscountPercent={crossSellDiscountPercent}
@@ -535,7 +531,7 @@ export default async function ProductDetailPage({
         orderSectionId="order-section"
         formId="product-order-form"
         isFree={isFree}
-        requireTurnstile={requireTurnstile}
+        requireTurnstile={false}
         manual={manualDisplay}
       />
     </div>

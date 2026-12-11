@@ -38,7 +38,7 @@ test.afterAll(async () => {
 })
 
 test.describe.serial("Payment flow", () => {
-    test("create order and lookup shows PENDING", async ({ page }) => {
+    test("creates an order and shows its payment or delivery in lookup", async ({ page }) => {
         await page.goto(`${baseURL}${product.path}`)
         await expect(page.getByRole("main")).toBeVisible()
         await expect(page.getByLabel(/邮箱/)).toBeEnabled({ timeout: 10_000 })
@@ -91,14 +91,13 @@ test.describe.serial("Payment flow", () => {
         await page.getByPlaceholder("下单时设置的查询密码").fill("e2e-password-123")
         await page.getByRole("button", { name: "查询订单" }).click()
 
-        // 开发模式下订单立即完成（「已完成」），生产模式为「待支付」——两种情况都验证 Sheet 正常打开
-        const statusLocator = page.getByText(/^(待支付|已完成)$/)
-        await expect(statusLocator).toBeVisible({ timeout: 10_000 })
-        const isPending = await page.getByText("待支付", { exact: true }).isVisible()
-        if (isPending) {
-            // 生产环境：PENDING 订单应显示「继续支付」入口
-            await expect(page.getByRole("button", { name: "继续支付" })).toBeVisible({ timeout: 5_000 })
-        }
+        const details = page.getByRole("dialog", { name: "订单详情" })
+        await expect(details.getByText(orderNo, { exact: true })).toBeVisible()
+        const payment = details.getByRole("button", { name: "继续支付" })
+        const delivery = details.getByRole("button", { name: /一键复制全部卡密/ })
+        await expect(async () => {
+            expect(await payment.isVisible() || await delivery.isVisible()).toBe(true)
+        }).toPass({ timeout: 10_000 })
     })
 
     test("get-payment-url returns payment URL or 503 when order is PENDING and not expired", async ({
@@ -218,10 +217,10 @@ test.describe.serial("Payment flow", () => {
         await page.getByPlaceholder("下单时设置的查询密码").fill("e2e-full-password-456")
         await page.getByRole("button", { name: "查询订单" }).click()
 
-        await expect(page.getByText("已完成", { exact: true })).toBeVisible({ timeout: 10_000 })
-        await expect(page.getByText("账号内容", { exact: true })).toBeVisible({ timeout: 5_000 })
-        const cardLocator = page.locator("code").filter({ hasText: new RegExp(`${SLUG}-card-\\d+`) })
-        await expect(cardLocator.first()).toBeVisible({ timeout: 5_000 })
+        const details = page.getByRole("dialog", { name: "订单详情" })
+        await expect(details.getByText(orderNo, { exact: true })).toBeVisible()
+        await expect(details.getByRole("heading", { name: "账号内容" })).toBeVisible()
+        await expect(details.getByText(new RegExp(`^${SLUG}-card-\\d+-\\d+$`))).toBeVisible()
 
         // Cost-on-card: completed order should carry costTotalSnapshot = quantity × CARD_UNIT_COST.
         // Legacy per-unit costSnapshot must not be written for new orders.
