@@ -56,6 +56,7 @@ const envSchema = z
      */
     zpayReconcileBackstopMs: z.coerce.number().int().positive().default(86400000),
     orderRateLimitPoints: z.coerce.number().int().positive().default(10),
+    orderFingerprintRateLimitPoints: z.coerce.number().int().positive().default(3),
     orderQueryRateLimitPoints: z.coerce.number().int().positive().default(30),
     maxPendingOrdersPerIp: z.coerce.number().int().positive().default(6),
     /** 订单成功页 token 签名，至少 16 位；未配置时开发环境用默认值 */
@@ -336,6 +337,7 @@ function getEnvInput() {
     pendingOrderTimeoutMs: e.PENDING_ORDER_TIMEOUT_MS,
     zpayReconcileBackstopMs: e.ZPAY_RECONCILE_BACKSTOP_MS,
     orderRateLimitPoints: e.ORDER_RATE_LIMIT_POINTS,
+    orderFingerprintRateLimitPoints: e.ORDER_FINGERPRINT_RATE_LIMIT_POINTS,
     orderQueryRateLimitPoints: e.ORDER_QUERY_RATE_LIMIT_POINTS,
     maxPendingOrdersPerIp: e.MAX_PENDING_ORDERS_PER_IP,
     orderSuccessTokenSecret: e.ORDER_SUCCESS_TOKEN_SECRET,

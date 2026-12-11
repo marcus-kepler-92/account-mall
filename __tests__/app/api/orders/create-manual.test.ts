@@ -264,7 +264,10 @@ describe("POST /api/orders — MANUAL branch", () => {
     })
 
     it("writes variantId / variantNameSnapshot / unitPriceSnapshot=variant.price and forces quantity to 1", async () => {
-        prismaMock.product.findUnique.mockResolvedValueOnce(makeManualProduct() as any)
+        prismaMock.product.findUnique.mockResolvedValueOnce(makeManualProduct({
+            purchaseLimitEnabled: true,
+            purchaseLimitQuantity: 1,
+        }) as any)
         prismaMock.productVariant.findUnique.mockResolvedValueOnce(makeVariant() as any)
 
         const capture: { data?: Record<string, unknown> } = {}
@@ -297,5 +300,6 @@ describe("POST /api/orders — MANUAL branch", () => {
         expect(Number(capture.data!.amount)).toBe(88.5)
         // MANUAL must NOT touch the cards reservation transaction
         expect(prismaMock.$transaction).not.toHaveBeenCalled()
+        expect(prismaMock.order.aggregate).not.toHaveBeenCalled()
     })
 })

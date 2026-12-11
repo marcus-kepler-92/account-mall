@@ -74,8 +74,8 @@ test.describe("Distributor login page", () => {
         await expect(page.getByRole("main")).toBeVisible()
 
         // Login form should be present
-        await expect(page.locator('input[type="email"]')).toBeVisible({ timeout: 10_000 })
-        await expect(page.locator('input[type="password"]')).toBeVisible()
+        await expect(page.getByPlaceholder("邮箱或用户名")).toBeVisible({ timeout: 10_000 })
+        await expect(page.getByLabel("密码", { exact: true })).toBeVisible()
     })
 
     test("registration link on login page shows invite-only notice", async ({ page }) => {

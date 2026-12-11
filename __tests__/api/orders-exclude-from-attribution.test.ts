@@ -70,9 +70,6 @@ jest.mock("@/lib/scrape-shared-accounts", () => ({
 jest.mock("@/lib/exit-discount", () => ({
     verifyExitDiscountToken: jest.fn().mockReturnValue({ valid: false }),
 }))
-jest.mock("@/lib/purchase-limit", () => ({
-    checkPurchaseLimit: jest.fn().mockResolvedValue({ blocked: false }),
-}))
 
 import { scrapeMultipleUrls } from "@/lib/scrape-shared-accounts"
 

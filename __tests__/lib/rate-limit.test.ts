@@ -13,6 +13,7 @@ jest.mock("@/lib/config", () => ({
     config: {
         nodeEnv: "production",
         orderRateLimitPoints: 5,
+        orderFingerprintRateLimitPoints: 3,
         orderQueryRateLimitPoints: 10,
         maxPendingOrdersPerIp: 3,
     },
@@ -42,6 +43,18 @@ describe("getClientIp", () => {
 })
 
 describe("checkOrderCreateRateLimit", () => {
+    it("counts one browser independently of changes to the client IP", async () => {
+        for (let i = 1; i <= 3; i++) {
+            const request = createRequest({ "x-forwarded-for": `192.0.2.${i}` })
+            expect(await checkOrderCreateRateLimit(request, "same-device")).toBeNull()
+        }
+        const response = await checkOrderCreateRateLimit(
+            createRequest({ "x-forwarded-for": "192.0.2.4" }),
+            "same-device",
+        )
+        expect(response?.status).toBe(429)
+    })
+
     it("returns null in development (skipped)", async () => {
         const config = require("@/lib/config").config
         config.nodeEnv = "development"

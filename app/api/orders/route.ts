@@ -7,13 +7,10 @@ import { createOrderSchema, orderListQuerySchema } from "@/lib/validations/order
 import { getPaymentUrlForOrder } from "@/lib/get-payment-url"
 import {
     checkOrderCreateRateLimit,
-    checkTurnstileFallbackRateLimit,
     getClientIp,
     MAX_PENDING_ORDERS_PER_IP,
 } from "@/lib/rate-limit"
 import { config } from "@/lib/config"
-import { verifyTurnstileToken } from "@/lib/turnstile"
-import { isStorefrontTurnstileEnforced } from "@/lib/turnstile-policy"
 import { verifyExitDiscountToken, type ExitDiscountPayload } from "@/lib/exit-discount"
 import { verifyCsToken } from "@/lib/cross-sell-token"
 import { resolveCrossSellDiscounts } from "@/lib/cross-sell"
@@ -22,7 +19,8 @@ import { sharedAccountToCardPayload, toCardContentJson, MANUAL_BLACKLIST_REASON 
 import { createOrderSuccessToken } from "@/lib/order-success-token"
 import { completePendingOrder } from "@/lib/complete-pending-order"
 import { unauthorized, validationError, badRequest, invalidJsonBody, notFound, internalServerError } from "@/lib/api-response"
-import { checkPurchaseLimit } from "@/lib/purchase-limit"
+import { enforcePurchaseLimit, PurchaseLimitError } from "@/lib/purchase-limit"
+import { enforcePendingOrderLimit, PendingOrderLimitError } from "@/lib/pending-order-limit"
 
 /**
  * Generate a unique order number using UUID v4.
@@ -33,6 +31,18 @@ export function generateOrderNo(): string {
 }
 
 const DEFAULT_VALIDITY_HOURS = 24
+// After waiting for an advisory lock, the quota query must see committed orders.
+const ORDER_CREATE_TRANSACTION_OPTIONS = { isolationLevel: "ReadCommitted" } as const
+
+function purchaseLimitResponse(error: PurchaseLimitError) {
+    return NextResponse.json({ error: error.message, orderNo: error.orderNo }, { status: 429 })
+}
+
+class CardReservationError extends Error {
+    constructor(readonly retryable = false) {
+        super("Unable to reserve the requested cards")
+    }
+}
 
 type ProductForAutoFetch = {
     id: string
@@ -65,6 +75,7 @@ async function createAutoFetchOrder(params: {
     promoCode: string | null
     fingerprintHash: string | null
     paymentMethod: string
+    purchaseLimitQuantity: number | null
 }): Promise<NextResponse> {
     const { productId, product, email, orderPassword, clientIp, distributorId, distributorDiscountPercent, exitDiscountPercent, exitDiscountMeta, crossSellDiscountPercent, crossSellPayload, promoCode, fingerprintHash, paymentMethod } = params
     const sourceUrl = (product.sourceUrl?.trim() || config.autoFetchSourceUrls[0]?.trim()) ?? ""
@@ -73,6 +84,14 @@ async function createAutoFetchOrder(params: {
     }
 
     const isFreeAutoFetch = params.price === 0
+    const purchaseLimit = {
+        productId,
+        email,
+        fingerprintHash,
+        clientIp,
+        quantity: 1,
+        limitQuantity: params.purchaseLimitQuantity,
+    }
 
     if (config.nodeEnv === "development") {
         console.log("[AUTO_FETCH] sourceUrl:", sourceUrl)
@@ -140,6 +159,7 @@ async function createAutoFetchOrder(params: {
         let freeOrder: { orderNo: string }
         try {
             freeOrder = await prisma.$transaction(async (tx) => {
+                await enforcePurchaseLimit(tx, purchaseLimit)
                 const orderNo = generateOrderNo()
                 const newOrder = await tx.order.create({
                     data: {
@@ -181,8 +201,9 @@ async function createAutoFetchOrder(params: {
                     })
                 }
                 return { orderNo: newOrder.orderNo }
-            })
+            }, ORDER_CREATE_TRANSACTION_OPTIONS)
         } catch (err) {
+            if (err instanceof PurchaseLimitError) return purchaseLimitResponse(err)
             console.error("[AUTO_FETCH] 创建免费订单失败:", err)
             return internalServerError("领取失败，请稍后重试。")
         }
@@ -201,6 +222,13 @@ async function createAutoFetchOrder(params: {
         let paidOrder: { orderNo: string; orderId: string }
         try {
             paidOrder = await prisma.$transaction(async (tx) => {
+                await enforcePendingOrderLimit(tx, clientIp, {
+                    productId,
+                    fingerprintHash,
+                    quantity: 1,
+                    maxQuantity: config.autoFetchMaxQuantityPerOrder,
+                })
+                await enforcePurchaseLimit(tx, purchaseLimit)
                 const orderNo = generateOrderNo()
                 const newOrder = await tx.order.create({
                     data: {
@@ -243,8 +271,12 @@ async function createAutoFetchOrder(params: {
                     })
                 }
                 return { orderNo: newOrder.orderNo, orderId: newOrder.id }
-            })
+            }, ORDER_CREATE_TRANSACTION_OPTIONS)
         } catch (err) {
+            if (err instanceof PurchaseLimitError) return purchaseLimitResponse(err)
+            if (err instanceof PendingOrderLimitError) {
+                return NextResponse.json({ error: err.message }, { status: 429 })
+            }
             console.error("[AUTO_FETCH] 创建收费订单失败:", err)
             return internalServerError("下单失败，请稍后重试。")
         }
@@ -433,6 +465,14 @@ export async function GET(request: NextRequest) {
  * Create order and reserve cards.
  */
 export async function POST(request: NextRequest) {
+    if (config.nodeEnv === "production" && process.env.VERCEL_ENV !== "preview") {
+        const origin = request.headers.get("origin")
+        const fetchSite = request.headers.get("sec-fetch-site")
+        if (origin !== new URL(config.siteUrl).origin || (fetchSite !== null && fetchSite !== "same-origin")) {
+            return NextResponse.json({ error: "请从商城商品页面提交订单。" }, { status: 403 })
+        }
+    }
+
     let body: unknown
     try {
         body = await request.json()
@@ -445,8 +485,11 @@ export async function POST(request: NextRequest) {
         return validationError(parsed.error.flatten())
     }
 
-    const { productId, email, orderPassword, quantity, paymentMethod, turnstileToken, promoCode: bodyPromoCode, exitDiscountToken, cs, fingerprintHash: rawFingerprintHash } = parsed.data
+    const { productId, email, orderPassword, quantity, paymentMethod, promoCode: bodyPromoCode, exitDiscountToken, cs, fingerprintHash: rawFingerprintHash } = parsed.data
     const fingerprintHash = rawFingerprintHash?.trim() || null
+    const clientIp = getClientIp(request)
+    const rateLimitRes = await checkOrderCreateRateLimit(request, fingerprintHash)
+    if (rateLimitRes) return rateLimitRes
 
     // 优惠码：用户主动填写，用于归因 + 折扣；受 couponEnabled 限制
     const couponCode = bodyPromoCode?.trim() || null
@@ -481,56 +524,25 @@ export async function POST(request: NextRequest) {
         }
     }
 
-    const turnstileSecret = config.turnstileSecretKey
-    const turnstileEnabled = Boolean(turnstileSecret) && isStorefrontTurnstileEnforced()
-    if (turnstileEnabled && turnstileSecret) {
-        if (!turnstileToken || !turnstileToken.trim()) {
-            // Graceful degradation: allow if fingerprint is present AND fallback rate limit passes
-            const clientIpForFallback = getClientIp(request)
-            if (fingerprintHash && await checkTurnstileFallbackRateLimit(clientIpForFallback)) {
-                console.warn(`[Turnstile] Missing token, fallback allowed. IP: ${clientIpForFallback}`)
-            } else {
-                return badRequest("请完成安全验证后再提交订单。")
-            }
-        } else {
-            const clientIp = getClientIp(request)
-            const verifyResult = await verifyTurnstileToken(
-                turnstileToken.trim(),
-                turnstileSecret,
-                clientIp !== "unknown" ? clientIp : undefined
-            )
-            if (!verifyResult.success) {
-                const codes = verifyResult["error-codes"] ?? []
-                const message =
-                    codes.includes("timeout-or-duplicate") || codes.includes("expired")
-                        ? "验证已过期，请重新提交。"
-                        : "安全验证未通过，请重试。"
-                return badRequest(message)
-            }
-        }
-    }
-
-    const rateLimitRes = await checkOrderCreateRateLimit(request)
-    if (rateLimitRes) return rateLimitRes
-
-    const clientIp = getClientIp(request)
-    if (config.nodeEnv !== "development" && clientIp !== "unknown") {
-        const pendingCount = await prisma.order.count({
-            where: { status: "PENDING", clientIp },
-        })
-        if (pendingCount >= MAX_PENDING_ORDERS_PER_IP) {
-            return badRequest(
-                `You have ${pendingCount} unpaid order(s). Please pay or wait for them to expire before creating more.`,
-            )
-        }
-    }
-
     const product = await prisma.product.findUnique({
         where: { id: productId },
     })
 
     if (!product || product.status !== "ACTIVE") {
         return notFound("Product not found or unavailable")
+    }
+
+    const isFreeAutoFetch = product.productType === "AUTO_FETCH" && Number(product.price) === 0
+    if (!isFreeAutoFetch && config.nodeEnv !== "development" && clientIp !== "unknown") {
+        const pendingCount = await prisma.order.count({
+            where: { status: "PENDING", clientIp },
+        })
+        if (pendingCount >= MAX_PENDING_ORDERS_PER_IP) {
+            return NextResponse.json(
+                { error: `You have ${pendingCount} unpaid order(s). Please pay or wait for them to expire before creating more.` },
+                { status: 429 },
+            )
+        }
     }
 
     // 仅拦截手动填写的优惠码；推广码（cookie）不受此限制
@@ -542,23 +554,7 @@ export async function POST(request: NextRequest) {
         distributorId = null
     }
 
-    if (product.purchaseLimitEnabled) {
-        const limitResult = await checkPurchaseLimit({
-            productId,
-            email,
-            fingerprintHash,
-            clientIp,
-            limitQuantity: product.purchaseLimitQuantity,
-            productType: (product as unknown as { productType?: string }).productType,
-        })
-        if (limitResult.blocked) {
-            return NextResponse.json(
-                { error: limitResult.message, ...(limitResult.orderNo ? { orderNo: limitResult.orderNo } : {}) },
-                { status: 429 },
-            )
-        }
-    }
-
+    const purchaseLimitQuantity = product.purchaseLimitEnabled ? product.purchaseLimitQuantity : null
     const productWithType = product as unknown as ProductForAutoFetch
     const isAutoFetch = productWithType.productType === "AUTO_FETCH"
     const isManual = productWithType.productType === "MANUAL"
@@ -674,6 +670,7 @@ export async function POST(request: NextRequest) {
             promoCode: lookupCode,
             fingerprintHash,
             paymentMethod,
+            purchaseLimitQuantity,
         })
     }
 
@@ -702,28 +699,37 @@ export async function POST(request: NextRequest) {
 
         let manualOrder
         try {
-            manualOrder = await prisma.order.create({
-                data: {
-                    orderNo,
-                    productId,
-                    productNameSnapshot: product.name,
-                    variantId: manualVariant.id,
-                    variantNameSnapshot: manualVariant.name,
-                    unitPriceSnapshot: variantPrice,
-                    email: email.trim().toLowerCase(),
-                    passwordHash,
-                    quantity: 1,
-                    amount: amountRounded,
-                    ...(discountPercentApplied != null && { discountPercentApplied }),
-                    status: "PENDING",
-                    paymentMethod,
-                    ...(clientIp !== "unknown" && { clientIp }),
-                    ...(distributorId && { distributorId }),
-                    ...(lookupCode && { promoCode: lookupCode }),
-                    ...(fingerprintHash && { fingerprintHash }),
-                },
-            })
+            const data = {
+                orderNo,
+                productId,
+                productNameSnapshot: product.name,
+                variantId: manualVariant.id,
+                variantNameSnapshot: manualVariant.name,
+                unitPriceSnapshot: variantPrice,
+                email: email.trim().toLowerCase(),
+                passwordHash,
+                quantity: 1,
+                amount: amountRounded,
+                ...(discountPercentApplied != null && { discountPercentApplied }),
+                status: "PENDING" as const,
+                paymentMethod,
+                ...(clientIp !== "unknown" && { clientIp }),
+                ...(distributorId && { distributorId }),
+                ...(lookupCode && { promoCode: lookupCode }),
+                ...(fingerprintHash && { fingerprintHash }),
+            }
+            if (config.nodeEnv === "production") {
+                manualOrder = await prisma.$transaction(async (tx) => {
+                    await enforcePendingOrderLimit(tx, clientIp)
+                    return tx.order.create({ data })
+                }, ORDER_CREATE_TRANSACTION_OPTIONS)
+            } else {
+                manualOrder = await prisma.order.create({ data })
+            }
         } catch (err) {
+            if (err instanceof PendingOrderLimitError) {
+                return NextResponse.json({ error: err.message }, { status: 429 })
+            }
             console.error("[MANUAL] 创建订单失败:", err)
             return internalServerError("Failed to create order")
         }
@@ -794,8 +800,7 @@ export async function POST(request: NextRequest) {
     }
     const passwordHash = await hashPassword(orderPassword)
 
-    // Generate unique order number using UUID v4 (guaranteed uniqueness)
-    // Retry only if there's an extremely rare collision (shouldn't happen in practice)
+    // Retry stock contention or an order number collision in a fresh transaction.
     const MAX_RETRIES = 3
     let order
     let retries = 0
@@ -803,6 +808,20 @@ export async function POST(request: NextRequest) {
     while (retries < MAX_RETRIES) {
         try {
             order = await prisma.$transaction(async (tx) => {
+                await enforcePendingOrderLimit(tx, clientIp, {
+                    productId,
+                    fingerprintHash,
+                    quantity,
+                    maxQuantity: product.maxQuantity,
+                })
+                await enforcePurchaseLimit(tx, {
+                    productId,
+                    email,
+                    fingerprintHash,
+                    clientIp,
+                    quantity,
+                    limitQuantity: purchaseLimitQuantity,
+                })
                 const orderNo = generateOrderNo()
 
                 const newOrder = await tx.order.create({
@@ -828,18 +847,21 @@ export async function POST(request: NextRequest) {
                 const cardsToReserve = await tx.card.findMany({
                     where: { productId, status: "UNSOLD" },
                     take: quantity,
-                    orderBy: { createdAt: "asc" },
+                    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
                     select: { id: true },
                 })
 
                 if (cardsToReserve.length < quantity) {
-                    throw new Error("Insufficient stock during reservation")
+                    throw new CardReservationError()
                 }
 
-                await tx.card.updateMany({
-                    where: { id: { in: cardsToReserve.map((c) => c.id) } },
+                const reserved = await tx.card.updateMany({
+                    where: { id: { in: cardsToReserve.map((c) => c.id) }, status: "UNSOLD" },
                     data: { status: "RESERVED", orderId: newOrder.id },
                 })
+                if (reserved.count !== quantity) {
+                    throw new CardReservationError(true)
+                }
 
                 if (exitDiscountPayload) {
                     await tx.exitDiscountUsage.create({
@@ -865,9 +887,17 @@ export async function POST(request: NextRequest) {
                 }
 
                 return newOrder
-            })
+            }, ORDER_CREATE_TRANSACTION_OPTIONS)
             break // Success, exit retry loop
         } catch (error: unknown) {
+            if (error instanceof PurchaseLimitError) return purchaseLimitResponse(error)
+            if (error instanceof PendingOrderLimitError) {
+                return NextResponse.json({ error: error.message }, { status: 429 })
+            }
+            if (error instanceof CardReservationError) {
+                if (error.retryable && ++retries < MAX_RETRIES) continue
+                return NextResponse.json({ error: "库存不足，请刷新后重试。" }, { status: 409 })
+            }
             // Check if it's a unique constraint violation on orderNo (extremely rare with UUID)
             if (
                 error &&

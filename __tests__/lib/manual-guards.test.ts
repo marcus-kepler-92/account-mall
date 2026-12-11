@@ -32,7 +32,6 @@ jest.mock("@react-email/render", () => ({
 
 import { sendMail } from "@/lib/email"
 import { notifyRestockSubscribers } from "@/lib/restock-notify"
-import { checkPurchaseLimit } from "@/lib/purchase-limit"
 import { getCrossSellRecommendations } from "@/lib/cross-sell"
 
 describe("MANUAL product guards", () => {
@@ -53,23 +52,6 @@ describe("MANUAL product guards", () => {
       expect(prismaMock.restockSubscription.findMany).not.toHaveBeenCalled()
       expect(prismaMock.restockSubscription.updateMany).not.toHaveBeenCalled()
       expect(sendMail).not.toHaveBeenCalled()
-    })
-  })
-
-  describe("checkPurchaseLimit", () => {
-    it("returns blocked=false for MANUAL product without touching the DB", async () => {
-      const result = await checkPurchaseLimit({
-        productId: "prod_manual",
-        email: "buyer@example.com",
-        fingerprintHash: "fp-1",
-        clientIp: "1.2.3.4",
-        limitQuantity: 1,
-        productType: "MANUAL",
-      })
-
-      expect(result).toEqual({ blocked: false, message: "" })
-      expect(prismaMock.order.count).not.toHaveBeenCalled()
-      expect(prismaMock.order.findFirst).not.toHaveBeenCalled()
     })
   })
 
