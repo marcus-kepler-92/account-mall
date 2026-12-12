@@ -291,7 +291,7 @@ export function OrderDetailContent({ result: initialResult, getPassword }: Props
             {!result.isPending && isManual && result.fulfillment && (
                 <div className="space-y-2">
                     <h3 className="text-sm font-semibold">账号内容</h3>
-                    <pre className="whitespace-pre-wrap break-words rounded-md border bg-muted p-4 text-sm">
+                    <pre className="whitespace-pre-wrap break-words rounded-md border bg-muted p-4 text-sm" data-clarity-mask="true">
                         {result.fulfillment.content}
                     </pre>
                 </div>

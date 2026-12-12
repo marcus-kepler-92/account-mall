@@ -7,6 +7,7 @@ import { PromoCodeSync } from "@/app/components/promo-code-sync";
 import { QueryProvider } from "@/app/components/query-provider";
 import { NetworkStatusBar } from "@/app/components/network-status-bar";
 import { AnalyticsClient } from "@/app/components/analytics-client";
+import { ClarityScript } from "@/app/components/clarity-script";
 import { CustomerServiceFab } from "@/app/components/customer-service-fab";
 import { NuqsAdapter } from "nuqs/adapters/next/app";
 import { config } from "@/lib/config";
@@ -144,6 +145,7 @@ export default function RootLayout({
                 {children}
                 <Toaster toastOptions={{ actionButtonStyle: { backgroundColor: "var(--primary)", color: "var(--primary-foreground)" } }} />
                 <AnalyticsClient />
+                <ClarityScript />
                 <NetworkStatusBar />
                 <CustomerServiceFab />
               </SiteNameProvider>

@@ -36,6 +36,7 @@ const rawInviteLinkMaxCount = Number(process.env.NEXT_PUBLIC_INVITE_LINK_MAX_COU
 const supportTelegram = (process.env.NEXT_PUBLIC_SUPPORT_TELEGRAM ?? "@Marcus_Kepler").trim()
 const supportWechat = (process.env.NEXT_PUBLIC_SUPPORT_WECHAT ?? "Mashangbang0").trim()
 const turnstileSiteKey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY ?? ""
+const rawClarityProjectId = (process.env.NEXT_PUBLIC_CLARITY_PROJECT_ID ?? "").trim()
 
 export const configClient = {
     promoCodeMaxLength: Number.isInteger(promoCodeMaxLength) && promoCodeMaxLength >= 1 && promoCodeMaxLength <= 256
@@ -61,6 +62,8 @@ export const configClient = {
     supportWechat,
     /** Cloudflare Turnstile 站点密钥（客户端），空字符串表示未启用 */
     turnstileSiteKey,
+    /** Microsoft Clarity 项目 ID（仅字母数字），空字符串表示未启用 */
+    clarityProjectId: /^[a-z0-9]+$/i.test(rawClarityProjectId) ? rawClarityProjectId : "",
     /** 邀请链接：UI 默认注册人数，默认 1 */
     inviteLinkDefaultCount: Number.isInteger(rawInviteLinkDefaultCount) && rawInviteLinkDefaultCount >= 1 ? rawInviteLinkDefaultCount : 1,
     /** 邀请链接：单条链接最大注册人数上限，默认 50 */

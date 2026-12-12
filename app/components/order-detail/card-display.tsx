@@ -55,7 +55,7 @@ export function OrderCardDisplay({ cards }: OrderCardDisplayProps) {
     const isMultiCard = cards.length > 1
 
     return (
-        <div className="space-y-3">
+        <div className="space-y-3" data-clarity-mask="true">
             <Button type="button" variant="secondary" className="w-full gap-2" onClick={copyAll}>
                 {copiedAll ? <Check className="size-4" /> : <Copy className="size-4" />}
                 一键复制全部卡密（{cards.length} 条）

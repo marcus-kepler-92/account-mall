@@ -21,7 +21,7 @@ export default async function AdminMainLayout({
     }
 
     return (
-        <SidebarProvider>
+        <SidebarProvider data-clarity-mask="true">
             <VisibilityRefresh />
             <NotificationTabIndicator />
             <AdminSidebar allowedMenus={perms.allowedMenus} isSuperAdmin={perms.isSuperAdmin} />

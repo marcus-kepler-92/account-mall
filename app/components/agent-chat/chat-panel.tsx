@@ -178,7 +178,7 @@ export function ChatPanel() {
   // hydration; on dismiss, the chat would only show the stale
   // initialMessages snapshot.
   return (
-    <div className="relative h-full">
+    <div className="relative h-full" data-clarity-mask="true">
       <ChatPanelInner
         sessionId={sessionId}
         orderHints={orderHints}

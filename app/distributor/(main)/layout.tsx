@@ -30,7 +30,7 @@ export default async function DistributorMainLayout({
     const user = result.session.user as { name?: string; email?: string; username?: string; distributorCode?: string | null }
 
     return (
-        <SidebarProvider>
+        <SidebarProvider data-clarity-mask="true">
             <VisibilityRefresh />
             <DistributorMobileNav />
             <DistributorSidebar />
