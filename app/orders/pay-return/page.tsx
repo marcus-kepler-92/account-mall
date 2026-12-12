@@ -61,9 +61,20 @@ export default async function PayReturnPage({
     }
 
     if (signValid && orderNo) {
-        // Fire-and-forget: attempt order completion via return_url params (idempotent with notify).
-        // Does not gate routing — awaiting-payment polls for final status.
-        void processZpayNotifyAndComplete(postData).catch(() => null)
+        // Attempt order completion via return_url params (idempotent with notify).
+        // Awaited, not fire-and-forget: on serverless the function can be frozen
+        // once the redirect response is sent, leaving a paid order PENDING with
+        // the error swallowed. Failure still doesn't gate routing — awaiting-payment
+        // polls for final status.
+        try {
+            await processZpayNotifyAndComplete(postData)
+        } catch (err) {
+            console.error(
+                "[pay-return] orderNo=%s complete_failed error=%s",
+                orderNo,
+                err instanceof Error ? err.message : String(err),
+            )
+        }
         const token = createOrderSuccessToken(orderNo)
         if (token) {
             redirect(`/orders/${encodeURIComponent(orderNo)}/awaiting-payment?token=${encodeURIComponent(token)}`)

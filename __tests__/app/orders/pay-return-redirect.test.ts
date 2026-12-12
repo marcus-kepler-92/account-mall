@@ -92,6 +92,43 @@ describe("/orders/pay-return redirect behavior", () => {
         expect(processNotifyMock).toHaveBeenCalled()
     })
 
+    it("finishes order completion BEFORE redirecting (not fire-and-forget)", async () => {
+        verifySignMock.mockReturnValue(true)
+        const events: string[] = []
+        processNotifyMock.mockImplementation(async () => {
+            await new Promise((r) => setTimeout(r, 10))
+            events.push("completed")
+            return { ok: true }
+        })
+        mockRedirect.mockImplementation(() => events.push("redirect"))
+
+        await expect(
+            PayReturnPage({ searchParams: makeSearchParams(ZPAY_PARAMS) }),
+        ).rejects.toThrow("NEXT_REDIRECT")
+
+        expect(events).toEqual(["completed", "redirect"])
+    })
+
+    it("still redirects to awaiting-payment when completion throws, and logs the error", async () => {
+        verifySignMock.mockReturnValue(true)
+        processNotifyMock.mockRejectedValue(new Error("DB_ERROR"))
+        const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+
+        await expect(
+            PayReturnPage({ searchParams: makeSearchParams(ZPAY_PARAMS) }),
+        ).rejects.toThrow("NEXT_REDIRECT")
+
+        expect(mockRedirect).toHaveBeenCalledWith(
+            expect.stringContaining("/orders/order-123/awaiting-payment?token="),
+        )
+        expect(errorSpy).toHaveBeenCalledWith(
+            expect.stringContaining("[pay-return]"),
+            "order-123",
+            "DB_ERROR",
+        )
+        errorSpy.mockRestore()
+    })
+
     it("does NOT redirect, does NOT issue token, does NOT call notify when sign is invalid", async () => {
         verifySignMock.mockReturnValue(false)
 

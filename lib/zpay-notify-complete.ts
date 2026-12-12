@@ -19,10 +19,12 @@ export async function processZpayNotifyAndComplete(
     const tradeStatus = (postData.trade_status as string | undefined) ?? (postData.status as string | undefined)
 
     if (!outTradeNo || !totalAmount) {
+        console.warn("[payment-notify] zpay orderNo=%s status=rejected reason=missing_params", outTradeNo ?? "")
         return { ok: false }
     }
 
     if (!verifyZpayNotifySign(postData)) {
+        console.warn("[payment-notify] zpay orderNo=%s status=rejected reason=bad_sign", outTradeNo)
         return { ok: false }
     }
 
@@ -43,12 +45,19 @@ export async function processZpayNotifyAndComplete(
     }
 
     if (!order) {
+        console.warn("[payment-notify] zpay orderNo=%s status=rejected reason=order_not_found", outTradeNo)
         return { ok: false }
     }
 
     const orderAmountStr = (Math.round(Number(order.amount) * 100) / 100).toFixed(2)
     const notifyAmountStr = Number(totalAmount).toFixed(2)
     if (orderAmountStr !== notifyAmountStr) {
+        console.warn(
+            "[payment-notify] zpay orderNo=%s status=rejected reason=amount_mismatch order=%s notify=%s",
+            outTradeNo,
+            orderAmountStr,
+            notifyAmountStr,
+        )
         return { ok: false }
     }
 
@@ -57,10 +66,14 @@ export async function processZpayNotifyAndComplete(
         return { ok: true }
     }
     if (order.status !== "PENDING") {
+        console.warn("[payment-notify] zpay orderNo=%s status=skipped order_status=%s", outTradeNo, order.status)
         return { ok: true }
     }
 
     console.info("[payment-notify] zpay orderNo=%s amount=%s status=completing", outTradeNo, orderAmountStr)
-    await completePendingOrder(outTradeNo)
+    const result = await completePendingOrder(outTradeNo)
+    if (!result.done) {
+        console.warn("[payment-notify] zpay orderNo=%s status=not_completed error=%s", outTradeNo, result.error)
+    }
     return { ok: true }
 }
