@@ -2,6 +2,7 @@
 
 > 市场：中文用户（简体为主，兼顾繁体 / 港台）· 搜索引擎：Google · 转化目标：下单购买
 > 代码中的关键词池见 `lib/seo-keywords.ts`；原始证据见 `docs/seo-evidence/`。
+> **最新一轮（2026-12-13）同行深度调研与冲第一规划见 `docs/seo-competitor-research-2026-12-13.md`。**
 
 ## 结论
 
