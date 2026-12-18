@@ -100,7 +100,7 @@ describe("POST /api/admin/orders/[orderId]/fulfill", () => {
         checkMilestoneMock.mockResolvedValue(undefined)
         sendEmailMock.mockResolvedValue(undefined)
         ;(prismaMock.order.findUnique as jest.Mock).mockReset()
-        ;(prismaMock.order.update as jest.Mock).mockReset()
+        ;(prismaMock.order.updateMany as jest.Mock).mockReset()
         ;(prismaMock.orderFulfillment.create as jest.Mock).mockReset()
         ;(prismaMock.$transaction as unknown as jest.Mock).mockReset()
     })
@@ -174,7 +174,7 @@ describe("POST /api/admin/orders/[orderId]/fulfill", () => {
         ;(prismaMock.order.findUnique as jest.Mock).mockResolvedValueOnce(makeManualOrder("PROCESSING") as any)
         setupTxMock()
         ;(prismaMock.orderFulfillment.create as jest.Mock).mockResolvedValueOnce({ id: "ff_1" })
-        ;(prismaMock.order.update as jest.Mock).mockResolvedValueOnce({})
+        ;(prismaMock.order.updateMany as jest.Mock).mockResolvedValueOnce({ count: 1 })
 
         const res = await POST(makeRequest({ content: "Account: a@b / 123" }), makeCtx())
         const body = await res.json()
@@ -184,8 +184,8 @@ describe("POST /api/admin/orders/[orderId]/fulfill", () => {
         expect(prismaMock.orderFulfillment.create).toHaveBeenCalledWith({
             data: { orderId: ORDER_ID, content: "Account: a@b / 123", fulfilledBy: ADMIN_ID },
         })
-        expect(prismaMock.order.update).toHaveBeenCalledWith({
-            where: { id: ORDER_ID },
+        expect(prismaMock.order.updateMany).toHaveBeenCalledWith({
+            where: { id: ORDER_ID, status: { in: ["AWAITING_FULFILLMENT", "PROCESSING"] } },
             data: { status: "COMPLETED" },
         })
         expect(createCommissionsMock).toHaveBeenCalledTimes(1)
@@ -205,7 +205,7 @@ describe("POST /api/admin/orders/[orderId]/fulfill", () => {
         ;(prismaMock.order.findUnique as jest.Mock).mockResolvedValueOnce(makeManualOrder("AWAITING_FULFILLMENT") as any)
         setupTxMock()
         ;(prismaMock.orderFulfillment.create as jest.Mock).mockResolvedValueOnce({ id: "ff_2" })
-        ;(prismaMock.order.update as jest.Mock).mockResolvedValueOnce({})
+        ;(prismaMock.order.updateMany as jest.Mock).mockResolvedValueOnce({ count: 1 })
 
         const res = await POST(makeRequest({ content: "Acct creds" }), makeCtx())
 
@@ -220,7 +220,7 @@ describe("POST /api/admin/orders/[orderId]/fulfill", () => {
         )
         setupTxMock()
         ;(prismaMock.orderFulfillment.create as jest.Mock).mockResolvedValueOnce({ id: "ff_3" })
-        ;(prismaMock.order.update as jest.Mock).mockResolvedValueOnce({})
+        ;(prismaMock.order.updateMany as jest.Mock).mockResolvedValueOnce({ count: 1 })
 
         const res = await POST(makeRequest({ content: "Acct creds" }), makeCtx())
 
@@ -228,6 +228,20 @@ describe("POST /api/admin/orders/[orderId]/fulfill", () => {
         expect(createCommissionsMock).not.toHaveBeenCalled()
         expect(checkMilestoneMock).not.toHaveBeenCalled()
         expect(sendEmailMock).toHaveBeenCalledWith(ORDER_ID)
+    })
+
+    it("returns 409 and sends no email when the order was cancelled after the read (race)", async () => {
+        adminSessionMock.mockResolvedValue({ user: { id: ADMIN_ID, email: "admin@test.com" } })
+        ;(prismaMock.order.findUnique as jest.Mock).mockResolvedValueOnce(makeManualOrder("PROCESSING") as any)
+        setupTxMock()
+        ;(prismaMock.orderFulfillment.create as jest.Mock).mockResolvedValueOnce({ id: "ff_4" })
+        ;(prismaMock.order.updateMany as jest.Mock).mockResolvedValueOnce({ count: 0 })
+
+        const res = await POST(makeRequest({ content: "Acct creds" }), makeCtx())
+
+        expect(res.status).toBe(409)
+        expect(createCommissionsMock).not.toHaveBeenCalled()
+        expect(sendEmailMock).not.toHaveBeenCalled()
     })
 
     it("returns 409 (not 500) when OrderFulfillment.orderId unique constraint hit (idempotency)", async () => {

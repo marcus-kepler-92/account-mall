@@ -23,6 +23,11 @@ export async function POST(_request: NextRequest, ctx: { params: Promise<{ order
         throw err
     }
 
-    await prisma.order.update({ where: { id: orderId }, data: { status: "PROCESSING" } })
+    // Guarded flip: if the order was cancelled/fulfilled after our read, don't resurrect it.
+    const upd = await prisma.order.updateMany({
+        where: { id: orderId, status: "AWAITING_FULFILLMENT" },
+        data: { status: "PROCESSING" },
+    })
+    if (upd.count === 0) return conflict("订单状态已变更，请刷新后查看")
     return NextResponse.json({ ok: true })
 }

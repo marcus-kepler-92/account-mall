@@ -26,6 +26,8 @@ import { NormalCardsSection } from "./normal-cards-section";
 import { AutoFetchCardsSection } from "./auto-fetch-cards-section";
 import { getSiteSettings } from "@/lib/site-settings";
 import { formatEtaText } from "@/lib/business-hours";
+import { toBuyerCancellation } from "@/lib/order-cancellation-display";
+import { ManualCancelledNotice } from "../manual-cancelled-notice";
 
 type PageProps = {
   params: Promise<{ orderNo: string }>;
@@ -92,6 +94,16 @@ export default async function OrderSuccessPage({
         where: { status: { in: ["SOLD", "RESERVED"] } },
         select: { content: true },
       },
+      // Buyer-safe fields only (no internalNote).
+      cancellation: {
+        select: {
+          reason: true,
+          buyerNote: true,
+          refundMethod: true,
+          refundAmount: true,
+          cancelledAt: true,
+        },
+      },
     },
   });
 
@@ -129,6 +141,34 @@ export default async function OrderSuccessPage({
         />
       );
     }
+    // Seller cancelled the paid order → show reason + refund route instead of
+    // the generic "订单未完成" card.
+    const cancellation = toBuyerCancellation(order.cancellation);
+    if (cancellation) {
+      return (
+        <div className="flex min-h-screen flex-col">
+          <SiteHeader cs={incomingCs} />
+          <main className="flex-1 px-4 py-12">
+            <div className="mx-auto max-w-md space-y-4">
+              <Card>
+                <CardHeader>
+                  <CardTitle>订单已取消</CardTitle>
+                  <CardDescription className="font-mono">
+                    {order.orderNo}
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <ManualCancelledNotice cancellation={cancellation} />
+                  <Button asChild variant="outline" className="w-full">
+                    <Link href="/">返回商城</Link>
+                  </Button>
+                </CardContent>
+              </Card>
+            </div>
+          </main>
+        </div>
+      );
+    }
     // PENDING / CLOSED falls through to the generic "订单未完成" card below.
   }
   if (order.status !== "COMPLETED") {
@@ -142,7 +182,11 @@ export default async function OrderSuccessPage({
                 <CardTitle>订单未完成</CardTitle>
                 <CardDescription>
                   当前订单状态为「
-                  {order.status === "PENDING" ? "待支付" : "已关闭"}
+                  {order.status === "PENDING"
+                    ? "待支付"
+                    : order.status === "REFUNDED"
+                      ? "已退款"
+                      : "已关闭"}
                   」，无法查看卡密
                 </CardDescription>
               </CardHeader>

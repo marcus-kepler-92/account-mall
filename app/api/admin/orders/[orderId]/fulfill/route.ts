@@ -58,10 +58,13 @@ export async function POST(request: NextRequest, ctx: { params: Promise<{ orderI
                     fulfilledBy: session.user.id,
                 },
             })
-            await tx.order.update({
-                where: { id: orderId },
+            // Guarded flip: a cancel that committed after our read above must win —
+            // never ship an order that was just cancelled/refunded.
+            const upd = await tx.order.updateMany({
+                where: { id: orderId, status: { in: ["AWAITING_FULFILLMENT", "PROCESSING"] } },
                 data: { status: "COMPLETED" },
             })
+            if (upd.count === 0) throw new OrderStateChangedError()
             if (order.distributorId) {
                 await createOrderCommissions(tx, {
                     orderId,
@@ -78,6 +81,9 @@ export async function POST(request: NextRequest, ctx: { params: Promise<{ orderI
             }
         })
     } catch (err) {
+        if (err instanceof OrderStateChangedError) {
+            return conflict("订单状态已变更（可能已被取消），请刷新后查看")
+        }
         if (err && typeof err === "object" && "code" in err && (err as { code?: unknown }).code === "P2002") {
             return conflict("订单已被发货，无法重复")
         }
@@ -89,4 +95,11 @@ export async function POST(request: NextRequest, ctx: { params: Promise<{ orderI
     sendOrderCompletionEmail(orderId).catch((e) => console.error("[order-completion-email]", e))
 
     return NextResponse.json({ ok: true })
+}
+
+class OrderStateChangedError extends Error {
+    constructor() {
+        super("Order no longer awaiting fulfillment")
+        this.name = "OrderStateChangedError"
+    }
 }

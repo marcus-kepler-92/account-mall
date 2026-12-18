@@ -12,6 +12,8 @@ import { cn } from "@/lib/utils"
 import { OrderCardsTable } from "@/app/admin/(main)/orders/[orderId]/order-cards-table"
 import { ManualFulfillmentPanel } from "@/app/admin/(main)/orders/[orderId]/manual-fulfillment-panel"
 import { OrderCostEditor } from "@/app/admin/(main)/orders/[orderId]/order-cost-editor"
+import { ManualCancellationCard } from "@/app/admin/(main)/orders/[orderId]/manual-cancellation-card"
+import { isZpayConfigured } from "@/lib/zpay"
 
 export const dynamic = "force-dynamic"
 
@@ -31,6 +33,7 @@ export default async function AdminOrderDetailPage({ params }: PageProps) {
                     name: true,
                     slug: true,
                     productType: true,
+                    inventoryTracked: true,
                     cardTemplates: {
                         orderBy: { sortOrder: "asc" },
                         select: { template: true },
@@ -42,6 +45,9 @@ export default async function AdminOrderDetailPage({ params }: PageProps) {
             },
             fulfillment: {
                 select: { content: true },
+            },
+            cancellation: {
+                include: { operator: { select: { name: true, email: true } } },
             },
             commissions: {
                 where: { status: { not: "CANCELLED" } },
@@ -205,6 +211,12 @@ export default async function AdminOrderDetailPage({ params }: PageProps) {
                                 <p>{formatDateTime(order.paidAt)}</p>
                             </div>
                         )}
+                        {order.refundedAt && (
+                            <div>
+                                <p className="text-muted-foreground">退款时间</p>
+                                <p>{formatDateTime(order.refundedAt)}</p>
+                            </div>
+                        )}
                     </div>
                 </CardContent>
             </Card>
@@ -293,8 +305,30 @@ export default async function AdminOrderDetailPage({ params }: PageProps) {
                 </CardContent>
             </Card>
 
+            {/* Manual cancellation record */}
+            {order.cancellation && (
+                <ManualCancellationCard
+                    inventoryTracked={order.product.inventoryTracked}
+                    cancellation={{
+                        reason: order.cancellation.reason,
+                        refundMethod: order.cancellation.refundMethod,
+                        refundAmount: Number(order.cancellation.refundAmount),
+                        restocked: order.cancellation.restocked,
+                        notifyBuyer: order.cancellation.notifyBuyer,
+                        buyerNote: order.cancellation.buyerNote,
+                        internalNote: order.cancellation.internalNote,
+                        fromStatus: order.cancellation.fromStatus,
+                        operatorName:
+                            order.cancellation.operator.name ||
+                            order.cancellation.operator.email ||
+                            order.cancellation.cancelledBy,
+                        cancelledAt: order.cancellation.cancelledAt.toISOString(),
+                    }}
+                />
+            )}
+
             {/* Manual fulfillment */}
-            {order.product.productType === "MANUAL" && (
+            {order.product.productType === "MANUAL" && order.status !== "PENDING" && (
                 <ManualFulfillmentPanel
                     orderId={order.id}
                     status={
@@ -303,10 +337,18 @@ export default async function AdminOrderDetailPage({ params }: PageProps) {
                             | "PROCESSING"
                             | "COMPLETED"
                             | "CLOSED"
+                            | "REFUNDED"
                     }
                     existingContent={order.fulfillment?.content ?? null}
                     dunCount={order.dunCount}
                     lastDunAt={order.lastDunAt?.toISOString() ?? null}
+                    cancelTarget={{
+                        id: order.id,
+                        orderNo: order.orderNo,
+                        amount: Number(order.amount),
+                        inventoryTracked: order.product.inventoryTracked,
+                    }}
+                    onlineRefundAvailable={isZpayConfigured()}
                 />
             )}
 

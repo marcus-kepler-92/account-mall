@@ -12,6 +12,7 @@ import { OrderAutoFetchTroubleshoot } from "@/app/components/order-detail/auto-f
 import { useCountdown, formatCountdown } from "@/app/components/order-detail/use-countdown"
 import { ManualStatusTimeline } from "@/app/orders/[orderNo]/manual-status-timeline"
 import { ManualDunButton } from "@/app/orders/[orderNo]/manual-dun-button"
+import { ManualCancelledNotice } from "@/app/orders/[orderNo]/manual-cancelled-notice"
 import { useManualDetailPoll } from "./use-manual-detail-poll"
 import type { OrderResult } from "./types"
 
@@ -114,7 +115,7 @@ export function OrderDetailContent({ result: initialResult, getPassword }: Props
     })
     useEffect(() => {
         // Swap in any fresh detail so the timeline + body follow real
-        // state. Polling auto-stops on COMPLETED/CLOSED inside the hook,
+        // state. Polling auto-stops on COMPLETED/CLOSED/REFUNDED inside the hook,
         // so we won't bounce back to an intermediate state after fulfill.
         // Guard against redundant setState by comparing status — refetch
         // creates a new object reference every cycle.
@@ -197,8 +198,13 @@ export function OrderDetailContent({ result: initialResult, getPassword }: Props
                 </div>
             )}
 
+            {/* MANUAL 卖家取消 — 原因 / 说明 / 退款去向，替代通用的「已关闭」「已退款」提示 */}
+            {!result.isPending && result.cancellation && (
+                <ManualCancelledNotice cancellation={result.cancellation} />
+            )}
+
             {/* 已关闭 */}
-            {!result.isPending && result.status === "CLOSED" && result.cards.length === 0 && !result.fulfillment && (
+            {!result.isPending && !result.cancellation && result.status === "CLOSED" && result.cards.length === 0 && !result.fulfillment && (
                 <div className="rounded-lg border border-muted bg-muted/50 p-3 text-sm text-muted-foreground">
                     <p className="font-medium mb-0.5">订单已关闭</p>
                     <p className="text-xs">该订单已关闭，无账号内容。</p>
@@ -206,7 +212,7 @@ export function OrderDetailContent({ result: initialResult, getPassword }: Props
             )}
 
             {/* 已退款 — 款项已原路退回；卡密内容保留可见 */}
-            {!result.isPending && result.status === "REFUNDED" && (
+            {!result.isPending && !result.cancellation && result.status === "REFUNDED" && (
                 <div className="rounded-lg border border-muted bg-muted/50 p-3 text-sm text-muted-foreground">
                     <p className="font-medium mb-0.5">订单已退款</p>
                     <p className="text-xs">该订单已退款，款项将原路退回。如有疑问请联系客服。</p>

@@ -9,6 +9,7 @@ import {
 } from "./orders-filters"
 import { OrdersDataTable } from "./orders-data-table"
 import type { OrderRow } from "./orders-columns"
+import { isZpayConfigured } from "@/lib/zpay"
 import { PageHeader, StatCard } from "@/app/admin/components"
 
 export const dynamic = "force-dynamic"
@@ -110,6 +111,8 @@ export default async function AdminOrdersPage({
                     select: {
                         id: true,
                         name: true,
+                        productType: true,
+                        inventoryTracked: true,
                     },
                 },
                 distributor: {
@@ -150,6 +153,7 @@ export default async function AdminOrdersPage({
     }
     const totalRevenue = Number(revenueAgg._sum.amount ?? 0)
 
+    const canRefundOnline = isZpayConfigured()
     const serializedOrders: OrderRow[] = orders.map((order) => {
         const cardsCount = order.cards.length
         const reservedCardsCount = order.cards.filter((c) => c.status === "RESERVED").length
@@ -166,6 +170,8 @@ export default async function AdminOrdersPage({
             product: {
                 id: order.product.id,
                 name: order.product.name,
+                productType: order.product.productType,
+                inventoryTracked: order.product.inventoryTracked,
             },
             variantNameSnapshot: order.variantNameSnapshot,
             unitPriceSnapshot: order.unitPriceSnapshot != null
@@ -180,6 +186,7 @@ export default async function AdminOrdersPage({
             cardsCount,
             reservedCardsCount,
             soldCardsCount,
+            canRefundOnline,
         }
     })
 

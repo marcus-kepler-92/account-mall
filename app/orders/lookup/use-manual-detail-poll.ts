@@ -59,7 +59,7 @@ export function useManualDetailPoll(args: Args): {
         refetchInterval: (query) => {
             const cached = query.state.data as OrderResult | null | undefined
             const s = cached?.status
-            if (s === "COMPLETED" || s === "CLOSED") return false
+            if (s === "COMPLETED" || s === "CLOSED" || s === "REFUNDED") return false
             const startedAt = startedAtRef.current
             if (
                 startedAt !== null &&
@@ -78,7 +78,7 @@ export function useManualDetailPoll(args: Args): {
     const status = data?.status ?? null
     let phase: Phase = "polling"
     if (status === "COMPLETED") phase = "fulfilled"
-    else if (status === "CLOSED") phase = "closed"
+    else if (status === "CLOSED" || status === "REFUNDED") phase = "closed"
     else if (timedOut) phase = "stopped_timeout"
 
     return { refreshed: data ?? null, phase }

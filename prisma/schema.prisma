@@ -42,6 +42,7 @@ model User {
   agentKnowledge             AgentKnowledge[]
   notificationDismissals     AdminNotificationDismissal[]
   fulfillments               OrderFulfillment[]
+  orderCancellations         OrderCancellation[]
 
   @@index([inviterId])
 }
@@ -333,6 +334,7 @@ model Order {
   commissions            Commission[]
   exitDiscountUsage      ExitDiscountUsage?
   fulfillment            OrderFulfillment?
+  cancellation           OrderCancellation?
   crossSellUsageAsSource CrossSellUsage[]   @relation("CrossSellSource")
   crossSellUsageAsTarget CrossSellUsage?    @relation("CrossSellTarget")
 
@@ -355,6 +357,53 @@ model OrderFulfillment {
   operator    User     @relation(fields: [fulfilledBy], references: [id])
 
   @@index([fulfilledBy])
+}
+
+/// Why a paid-but-unfulfilled MANUAL order was cancelled by an admin.
+enum OrderCancelReason {
+  OUT_OF_STOCK
+  CANNOT_FULFILL
+  BUYER_REQUEST
+  PRICE_ERROR
+  RISK_CONTROL
+  OTHER
+}
+
+/// How the buyer's money was returned when an order was cancelled.
+/// ONLINE = refunded through the payment provider (z-pay) — the only option for paid
+/// orders; NONE = zero-amount order, nothing to refund. Derived server-side, never
+/// chosen by the admin.
+enum RefundMethod {
+  ONLINE
+  NONE
+}
+
+/// Admin cancellation of a paid MANUAL order (AWAITING_FULFILLMENT / PROCESSING).
+/// 1-1 with Order, write-once (mirrors OrderFulfillment). orderId @unique is the
+/// concurrency backstop against double cancellation.
+model OrderCancellation {
+  id           String            @id @default(cuid())
+  orderId      String            @unique
+  reason       OrderCancelReason
+  /// Shown to the buyer on the order page and in the cancellation email.
+  buyerNote    String?           @db.Text
+  /// Admin-only remark; never exposed to buyer-facing APIs.
+  internalNote String?           @db.Text
+  refundMethod RefundMethod
+  refundAmount Decimal           @db.Decimal(10, 2)
+  /// Whether ProductVariant.stockQuantity was incremented back on cancel.
+  restocked    Boolean           @default(false)
+  /// Whether the admin asked to email the buyer (actual delivery also depends on global email config).
+  notifyBuyer  Boolean           @default(true)
+  /// Order status at the moment of cancellation (AWAITING_FULFILLMENT or PROCESSING).
+  fromStatus   OrderStatus
+  cancelledBy  String
+  cancelledAt  DateTime          @default(now())
+  order        Order             @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  operator     User              @relation(fields: [cancelledBy], references: [id])
+
+  @@index([cancelledBy])
+  @@index([cancelledAt])
 }
 
 model NotificationLog {

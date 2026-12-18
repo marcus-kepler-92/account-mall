@@ -19,6 +19,7 @@ import { config } from "@/lib/config";
 import { parseAutoFetchCardContent } from "@/lib/auto-fetch-card";
 import { getSiteSettings } from "@/lib/site-settings";
 import { isWithinBusinessHours, formatEtaText } from "@/lib/business-hours";
+import { toBuyerCancellation, type BuyerOrderCancellation } from "@/lib/order-cancellation-display";
 
 type LookupBody = z.infer<typeof publicOrderLookupSchema>;
 type OrderStatus = z.infer<typeof orderStatusSchema>;
@@ -94,6 +95,8 @@ interface LookupResponseCompleted extends LookupResponseBase {
     /** MANUAL only — last "催发货" timestamp ISO; null when no dun fired. */
     lastDunAt: string | null;
     cardTemplates: { template: string }[];
+    /** MANUAL orders cancelled by admin (REFUNDED/CLOSED) — buyer-facing summary; null otherwise. */
+    cancellation: BuyerOrderCancellation | null;
     successToken?: string;
     /** AUTO_FETCH 订单的账号有效期 */
     contentExpiresAt?: string;
@@ -153,6 +156,16 @@ export async function POST(request: NextRequest) {
                     },
                     fulfillment: {
                         select: { content: true },
+                    },
+                    // Buyer-safe fields only — internalNote must never leave the admin side.
+                    cancellation: {
+                        select: {
+                            reason: true,
+                            buyerNote: true,
+                            refundMethod: true,
+                            refundAmount: true,
+                            cancelledAt: true,
+                        },
                     },
                 },
             });
@@ -287,6 +300,7 @@ export async function POST(request: NextRequest) {
             dunCount: order.dunCount,
             lastDunAt: order.lastDunAt?.toISOString() ?? null,
             cardTemplates: order.product.cardTemplates,
+            cancellation: toBuyerCancellation(order.cancellation),
             ...(successToken && { successToken }),
             ...(isAutoFetch && { isAutoFetch: true }),
             ...(isAutoFetch &&

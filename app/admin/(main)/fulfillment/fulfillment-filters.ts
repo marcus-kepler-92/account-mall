@@ -1,7 +1,7 @@
 import { OrderStatus } from "@prisma/client"
 
 /**
- * MANUAL fulfillment center supports a 4-state status filter — same enum
+ * MANUAL fulfillment center supports a 5-state status filter — same enum
  * values as the global Orders center to keep filter URLs / KPI links
  * portable. PENDING is excluded by definition (this center only deals
  * with paid MANUAL orders).
@@ -11,6 +11,7 @@ const FULFILLMENT_STATUS_VALUES = [
     OrderStatus.PROCESSING,
     OrderStatus.COMPLETED,
     OrderStatus.CLOSED,
+    OrderStatus.REFUNDED,
 ] as const
 
 export type FulfillmentStatusFilter = (typeof FULFILLMENT_STATUS_VALUES)[number]
@@ -25,7 +26,7 @@ export type FulfillmentFiltersInput = {
 export type FulfillmentFiltersState = {
     page: number
     pageSize: number
-    /** Active status: empty → no status filter (all 4). */
+    /** Active status: empty → no status filter (all 5). */
     status: FulfillmentStatusFilter | ""
     statusList: FulfillmentStatusFilter[]
     dunnedOnly: boolean

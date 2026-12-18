@@ -121,6 +121,51 @@ describe("POST /api/orders/lookup — MANUAL support", () => {
         expect(body.status).toBe("COMPLETED")
     })
 
+    it("MANUAL cancelled (REFUNDED) order returns buyer-facing cancellation, never the internal note", async () => {
+        setupTxOrder({
+            id: "cmanualorder0000000000001",
+            orderNo: ORDER_NO,
+            email: "buyer@example.com",
+            passwordHash: "$2b$10$hash",
+            productNameSnapshot: "Manual Product",
+            variantNameSnapshot: "1 个月",
+            status: "REFUNDED",
+            amount: 19.9,
+            createdAt: new Date("2026-01-01T00:00:00Z"),
+            expiresAt: null,
+            switchAccountCount: 0,
+            dunCount: 0,
+            lastDunAt: null,
+            product: makeManualProductSelect(),
+            cards: [],
+            fulfillment: null,
+            // Simulates a select that (wrongly) leaked internalNote — the mapper must drop it.
+            cancellation: {
+                reason: "RISK_CONTROL",
+                buyerNote: "如有疑问请联系客服",
+                internalNote: "IP 命中黑名单",
+                refundMethod: "ONLINE",
+                refundAmount: 19.9,
+                cancelledAt: new Date("2026-01-02T00:00:00Z"),
+            },
+        })
+
+        const res = await POST(makeRequest({ orderNo: ORDER_NO, password: PASSWORD }))
+        const body = await res.json()
+
+        expect(res.status).toBe(200)
+        expect(body.status).toBe("REFUNDED")
+        expect(body.cancellation).toEqual({
+            reasonLabel: "订单未通过安全审核",
+            buyerNote: "如有疑问请联系客服",
+            refundMethod: "ONLINE",
+            refundAmount: 19.9,
+            cancelledAt: "2026-01-02T00:00:00.000Z",
+        })
+        expect(JSON.stringify(body)).not.toContain("IP 命中黑名单")
+        expect(JSON.stringify(body)).not.toContain("RISK_CONTROL")
+    })
+
     it("MANUAL AWAITING_FULFILLMENT returns status + variantName + cards:[] + fulfillment:null", async () => {
         setupTxOrder({
             id: "cmanualorder0000000000002",

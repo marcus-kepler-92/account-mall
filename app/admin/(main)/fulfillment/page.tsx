@@ -1,5 +1,6 @@
 import { OrderStatus, ProductType, type Prisma } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
+import { isZpayConfigured } from "@/lib/zpay"
 import { PageHeader } from "@/app/admin/components"
 import {
     parseFulfillmentFilters,
@@ -60,7 +61,7 @@ export default async function AdminFulfillmentPage({
             prisma.order.findMany({
                 where,
                 include: {
-                    product: { select: { id: true, name: true } },
+                    product: { select: { id: true, name: true, inventoryTracked: true } },
                 },
                 orderBy: [{ dunCount: "desc" }, { createdAt: "asc" }],
                 skip: (filters.page - 1) * filters.pageSize,
@@ -92,6 +93,7 @@ export default async function AdminFulfillmentPage({
             }),
         ])
 
+    const canRefundOnline = isZpayConfigured()
     const rows: FulfillmentRow[] = orders.map((o) => ({
         id: o.id,
         orderNo: o.orderNo,
@@ -104,6 +106,8 @@ export default async function AdminFulfillmentPage({
         dunCount: o.dunCount,
         lastDunAt: o.lastDunAt ? o.lastDunAt.toISOString() : null,
         createdAt: o.createdAt.toISOString(),
+        inventoryTracked: o.product.inventoryTracked,
+        canRefundOnline,
     }))
 
     return (

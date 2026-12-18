@@ -6,6 +6,12 @@ import { updateOrderStatusSchema } from "@/lib/validations/order"
 import { canTransition } from "@/lib/order-state-machine"
 import { unauthorized, notFound, invalidJsonBody, validationError, conflict, internalServerError } from "@/lib/api-response"
 
+const PAID_MANUAL_CLOSE_MESSAGE = "已付款的人工发货订单请使用「取消订单」，以便退款并记录原因"
+
+function isPaidUnfulfilled(status: string): boolean {
+    return status === "AWAITING_FULFILLMENT" || status === "PROCESSING"
+}
+
 function mapOrderToResponse(order: {
     id: string
     orderNo: string
@@ -131,6 +137,15 @@ export async function PATCH(
         if (!unchanged) return notFound("Order not found")
         return NextResponse.json(mapOrderToResponse(unchanged))
     }
+    // Paid MANUAL orders must be cancelled through POST /api/admin/orders/[id]/cancel
+    // so the refund, reason and notes are recorded; refunds of completed orders go
+    // through POST /api/admin/orders/[id]/refund. This generic endpoint does neither.
+    if (nextStatus === "CLOSED" && isPaidUnfulfilled(currentStatus)) {
+        return conflict(PAID_MANUAL_CLOSE_MESSAGE)
+    }
+    if (nextStatus === "REFUNDED") {
+        return conflict("请使用订单的「退款」或「取消订单」功能")
+    }
     if (!canTransition(currentStatus, nextStatus, productType)) {
         return conflict("Invalid status transition")
     }
@@ -151,20 +166,6 @@ export async function PATCH(
                     await tx.card.updateMany({
                         where: { orderId: existing.id, status: "RESERVED" },
                         data: { status: "UNSOLD", orderId: null },
-                    })
-                }
-                // Restock only when the product has inventoryTracked=true.
-                // Untracked MANUAL products never decremented stock at payment,
-                // so there's nothing to restore on close.
-                if (
-                    productType === "MANUAL" &&
-                    existing.product?.inventoryTracked === true &&
-                    (currentStatus === "AWAITING_FULFILLMENT" || currentStatus === "PROCESSING") &&
-                    existing.variantId
-                ) {
-                    await tx.productVariant.update({
-                        where: { id: existing.variantId },
-                        data: { stockQuantity: { increment: 1 } },
                     })
                 }
             })
@@ -250,6 +251,14 @@ export async function DELETE(
             if (existing.status === "COMPLETED") {
                 throw new Error("CANNOT_CLOSE_COMPLETED_ORDER")
             }
+            // Paid MANUAL orders go through the cancel flow (refund + audit record);
+            // REFUNDED is terminal and must not be overwritten to CLOSED.
+            if (isPaidUnfulfilled(existing.status)) {
+                throw new Error("USE_CANCEL_FLOW")
+            }
+            if (existing.status === "REFUNDED") {
+                throw new Error("CANNOT_CLOSE_REFUNDED_ORDER")
+            }
             if (existing.status !== "CLOSED") {
                 await tx.order.update({
                     where: { id: existing.id },
@@ -272,21 +281,6 @@ export async function DELETE(
                 })
             }
 
-            // MANUAL variant restock — mirror PATCH (CLOSED transition) logic so
-            // admin soft-close from AWAITING_FULFILLMENT/PROCESSING doesn't leak stock.
-            // Only restock when the product is configured to track inventory —
-            // untracked MANUAL never decremented in the first place.
-            if (
-                existing.product?.productType === "MANUAL" &&
-                existing.product?.inventoryTracked === true &&
-                (existing.status === "AWAITING_FULFILLMENT" || existing.status === "PROCESSING") &&
-                existing.variantId
-            ) {
-                await tx.productVariant.update({
-                    where: { id: existing.variantId },
-                    data: { stockQuantity: { increment: 1 } },
-                })
-            }
         })
     } catch (error) {
         if (error instanceof Error && error.message === "ORDER_NOT_FOUND") {
@@ -294,6 +288,12 @@ export async function DELETE(
         }
         if (error instanceof Error && error.message === "CANNOT_CLOSE_COMPLETED_ORDER") {
             return conflict("Cannot close a completed order")
+        }
+        if (error instanceof Error && error.message === "USE_CANCEL_FLOW") {
+            return conflict(PAID_MANUAL_CLOSE_MESSAGE)
+        }
+        if (error instanceof Error && error.message === "CANNOT_CLOSE_REFUNDED_ORDER") {
+            return conflict("Cannot close a refunded order")
         }
 
         return internalServerError()

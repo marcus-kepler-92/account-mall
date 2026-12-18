@@ -19,6 +19,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { formatDateTime } from "@/lib/utils"
 import type { FulfillmentRow } from "./fulfillment-columns"
 import { useInvalidateAdminNotifications } from "@/app/admin/hooks/use-admin-notifications"
+import { ManualOrderCancelDialog } from "@/app/admin/components/manual-order-cancel-dialog"
 
 type Props = {
     order: FulfillmentRow
@@ -27,9 +28,9 @@ type Props = {
 /**
  * Row-level actions for the manual-fulfillment center. Three exclusive
  * states by order.status:
- *   AWAITING_FULFILLMENT → 接单 + 发货（Dialog）
- *   PROCESSING           → 发货（Dialog）
- *   COMPLETED / CLOSED   → 查看详情（read-only)
+ *   AWAITING_FULFILLMENT → 接单 + 发货（Dialog）+ 取消（AlertDialog）
+ *   PROCESSING           → 发货（Dialog）+ 取消（AlertDialog）
+ *   COMPLETED / CLOSED / REFUNDED → 查看详情（read-only)
  *
  * The fulfill UI used to be an inline TableRow expansion; switching to
  * a Dialog matches the project-wide convention (see admin-crud-page
@@ -41,8 +42,9 @@ export function FulfillmentRowActions({ order }: Props) {
     const invalidateNotifications = useInvalidateAdminNotifications()
     const [takingOrder, setTakingOrder] = useState(false)
     const [dialogOpen, setDialogOpen] = useState(false)
+    const [cancelOpen, setCancelOpen] = useState(false)
 
-    if (order.status === "COMPLETED" || order.status === "CLOSED") {
+    if (order.status === "COMPLETED" || order.status === "CLOSED" || order.status === "REFUNDED") {
         return (
             <Button asChild variant="ghost" size="sm">
                 <Link href={`/admin/orders/${order.id}`}>查看详情</Link>
@@ -86,11 +88,30 @@ export function FulfillmentRowActions({ order }: Props) {
                 <Button size="sm" onClick={() => setDialogOpen(true)}>
                     发货
                 </Button>
+                <Button
+                    variant="ghost"
+                    size="sm"
+                    className="text-destructive hover:text-destructive"
+                    onClick={() => setCancelOpen(true)}
+                >
+                    取消
+                </Button>
             </div>
             <FulfillmentDialog
                 order={order}
                 open={dialogOpen}
                 onOpenChange={setDialogOpen}
+            />
+            <ManualOrderCancelDialog
+                order={{
+                    id: order.id,
+                    orderNo: order.orderNo,
+                    amount: order.amount,
+                    inventoryTracked: order.inventoryTracked,
+                }}
+                onlineRefundAvailable={order.canRefundOnline}
+                open={cancelOpen}
+                onOpenChange={setCancelOpen}
             />
         </>
     )

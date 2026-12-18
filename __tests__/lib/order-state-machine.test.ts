@@ -33,10 +33,16 @@ describe("order state machine", () => {
     expect(canTransition("COMPLETED", "REFUNDED", "MANUAL")).toBe(true)
   })
 
-  it("rejects REFUNDED only from COMPLETED (not from other states)", () => {
+  it("allows AWAITING_FULFILLMENT/PROCESSING → REFUNDED for MANUAL only (admin cancel)", () => {
+    expect(canTransition("AWAITING_FULFILLMENT", "REFUNDED", "MANUAL")).toBe(true)
+    expect(canTransition("PROCESSING", "REFUNDED", "MANUAL")).toBe(true)
+    expect(canTransition("AWAITING_FULFILLMENT", "REFUNDED", "NORMAL")).toBe(false)
+    expect(canTransition("PROCESSING", "REFUNDED", "AUTO_FETCH")).toBe(false)
+  })
+
+  it("rejects REFUNDED from unpaid / closed states", () => {
     expect(canTransition("PENDING", "REFUNDED", "NORMAL")).toBe(false)
-    expect(canTransition("AWAITING_FULFILLMENT", "REFUNDED", "MANUAL")).toBe(false)
-    expect(canTransition("PROCESSING", "REFUNDED", "MANUAL")).toBe(false)
+    expect(canTransition("PENDING", "REFUNDED", "MANUAL")).toBe(false)
     expect(canTransition("CLOSED", "REFUNDED", "NORMAL")).toBe(false)
   })
 

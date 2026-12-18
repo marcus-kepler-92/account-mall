@@ -1,4 +1,5 @@
 import type { AutoFetchCardPayload } from "@/lib/auto-fetch-card"
+import type { BuyerOrderCancellation } from "@/lib/order-cancellation-display"
 
 export type CardItem = { content: string } | (AutoFetchCardPayload & { content: string })
 
@@ -51,6 +52,8 @@ export interface OrderResult {
     remainingSwitches?: number
     successToken?: string
     cardTemplates?: { template: string }[]
+    /** MANUAL order cancelled by the seller — reason, note and refund route. */
+    cancellation?: BuyerOrderCancellation | null
 }
 
 export interface OrderListItem {

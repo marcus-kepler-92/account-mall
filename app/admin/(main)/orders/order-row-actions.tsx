@@ -5,7 +5,7 @@ import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { toast } from "sonner"
 import { useInvalidateAdminNotifications } from "@/app/admin/hooks/use-admin-notifications"
-import { MoreHorizontal, Eye, Copy, XCircle, Trash2, Loader2, RotateCcw } from "lucide-react"
+import { MoreHorizontal, Eye, Copy, XCircle, Trash2, Loader2, RotateCcw, Ban } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import {
     DropdownMenu,
@@ -25,6 +25,7 @@ import {
     AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import type { OrderRow } from "./orders-columns"
+import { ManualOrderCancelDialog } from "@/app/admin/components/manual-order-cancel-dialog"
 
 export function OrderRowActions({ order }: { order: OrderRow }) {
     const router = useRouter()
@@ -32,6 +33,7 @@ export function OrderRowActions({ order }: { order: OrderRow }) {
     const [closeDialogOpen, setCloseDialogOpen] = useState(false)
     const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
     const [refundDialogOpen, setRefundDialogOpen] = useState(false)
+    const [cancelDialogOpen, setCancelDialogOpen] = useState(false)
     const [closing, setClosing] = useState(false)
     const [deleting, setDeleting] = useState(false)
     const [refunding, setRefunding] = useState(false)
@@ -121,6 +123,9 @@ export function OrderRowActions({ order }: { order: OrderRow }) {
     const canClose = order.status === "PENDING"
     const canDelete = order.status === "CLOSED"
     const canRefund = order.status === "COMPLETED"
+    const canCancelManual =
+        order.product.productType === "MANUAL" &&
+        (order.status === "AWAITING_FULFILLMENT" || order.status === "PROCESSING")
 
     return (
         <>
@@ -156,6 +161,21 @@ export function OrderRowActions({ order }: { order: OrderRow }) {
                             </DropdownMenuItem>
                         </>
                     )}
+                    {canCancelManual && (
+                        <>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem
+                                className="text-destructive focus:text-destructive"
+                                onSelect={(e) => {
+                                    e.preventDefault()
+                                    setCancelDialogOpen(true)
+                                }}
+                            >
+                                <Ban className="size-4" />
+                                取消订单
+                            </DropdownMenuItem>
+                        </>
+                    )}
                     {canRefund && (
                         <>
                             <DropdownMenuSeparator />
@@ -187,6 +207,20 @@ export function OrderRowActions({ order }: { order: OrderRow }) {
                     )}
                 </DropdownMenuContent>
             </DropdownMenu>
+
+            {canCancelManual && (
+                <ManualOrderCancelDialog
+                    order={{
+                        id: order.id,
+                        orderNo: order.orderNo,
+                        amount: order.amount,
+                        inventoryTracked: order.product.inventoryTracked,
+                    }}
+                    onlineRefundAvailable={order.canRefundOnline}
+                    open={cancelDialogOpen}
+                    onOpenChange={setCancelDialogOpen}
+                />
+            )}
 
             <AlertDialog open={closeDialogOpen} onOpenChange={setCloseDialogOpen}>
                 <AlertDialogContent>

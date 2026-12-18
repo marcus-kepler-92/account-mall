@@ -1,10 +1,16 @@
 /**
- * Close-order API — restock variant on CLOSED for MANUAL products
+ * Generic close-order API vs. paid MANUAL orders
  *
- * PATCH /api/orders/[id] with { status: "CLOSED" }
- * - MANUAL order in AWAITING_FULFILLMENT → restock variant (+1) + close
- * - MANUAL order in PROCESSING            → restock variant (+1) + close
- * - COMPLETED order                       → rejected (illegal transition, 409)
+ * Paid-but-unfulfilled MANUAL orders (AWAITING_FULFILLMENT / PROCESSING) must be
+ * cancelled through POST /api/admin/orders/[id]/cancel so the refund, reason and
+ * notes are recorded. The generic PATCH { status: "CLOSED" } and DELETE soft-close
+ * endpoints therefore reject them with 409 and touch nothing.
+ *
+ * - PATCH/DELETE MANUAL AWAITING_FULFILLMENT / PROCESSING → 409, no transaction
+ * - PATCH → REFUNDED                                       → 409 (use refund/cancel)
+ * - PATCH COMPLETED → CLOSED                               → 409 (illegal transition)
+ * - DELETE REFUNDED                                        → 409 (terminal)
+ * - DELETE NORMAL PENDING                                  → still closes + unreserves cards
  */
 import { type NextRequest } from "next/server"
 import { PATCH, DELETE } from "@/app/api/orders/[orderId]/route"
@@ -77,118 +83,42 @@ function makeReturnedOrder(status: string) {
     }
 }
 
-describe("PATCH /api/orders/[orderId] — MANUAL close restock", () => {
+describe("PATCH /api/orders/[orderId] — paid MANUAL orders", () => {
     const adminSessionMock = getAdminSession as jest.Mock
 
     beforeEach(() => {
         adminSessionMock.mockReset()
         ;(prismaMock.$transaction as jest.Mock).mockReset()
-        ;(prismaMock.productVariant.update as jest.Mock).mockReset()
         adminSessionMock.mockResolvedValue({ id: "admin_1", user: { id: "admin_1", email: "admin@test.com" } })
     })
 
-    it("PATCH MANUAL AWAITING_FULFILLMENT -> CLOSED restocks variant by 1 and closes order", async () => {
-        prismaMock.order.findUnique
-            .mockResolvedValueOnce(makeManualOrder("AWAITING_FULFILLMENT") as any)
-            .mockResolvedValueOnce(makeReturnedOrder("CLOSED") as any)
+    it.each(["AWAITING_FULFILLMENT", "PROCESSING"] as const)(
+        "PATCH MANUAL %s -> CLOSED is rejected with 409 and points to the cancel flow",
+        async (status) => {
+            prismaMock.order.findUnique.mockResolvedValueOnce(makeManualOrder(status) as any)
 
-        const txCalls: { table: string; args: unknown }[] = []
-        ;(prismaMock.$transaction as jest.Mock).mockImplementation(async (fn: any) => {
-            const tx = {
-                order: {
-                    update: jest.fn(async (args: unknown) => {
-                        txCalls.push({ table: "order.update", args })
-                        return {}
-                    }),
-                },
-                card: {
-                    updateMany: jest.fn(async (args: unknown) => {
-                        txCalls.push({ table: "card.updateMany", args })
-                        return { count: 0 }
-                    }),
-                },
-                productVariant: {
-                    update: jest.fn(async (args: unknown) => {
-                        txCalls.push({ table: "productVariant.update", args })
-                        return {}
-                    }),
-                },
-            }
-            return fn(tx)
-        })
+            const res = await PATCH(
+                createJsonRequest({ status: "CLOSED" }),
+                { params: { orderId: ORDER_ID } } as any,
+            )
+            const data = await res.json()
+
+            expect(res.status).toBe(409)
+            expect(data.error).toMatch(/取消订单/)
+            expect(prismaMock.$transaction).not.toHaveBeenCalled()
+        },
+    )
+
+    it("PATCH -> REFUNDED is rejected (refunds go through the dedicated endpoints)", async () => {
+        prismaMock.order.findUnique.mockResolvedValueOnce(makeManualOrder("AWAITING_FULFILLMENT") as any)
 
         const res = await PATCH(
-            createJsonRequest({ status: "CLOSED" }),
+            createJsonRequest({ status: "REFUNDED" }),
             { params: { orderId: ORDER_ID } } as any,
         )
-        const data = await res.json()
 
-        expect(res.status).toBe(200)
-        expect(data.status).toBe("CLOSED")
-
-        const variantUpdate = txCalls.find((c) => c.table === "productVariant.update")
-        expect(variantUpdate).toBeDefined()
-        expect(variantUpdate!.args).toMatchObject({
-            where: { id: VARIANT_ID },
-            data: { stockQuantity: { increment: 1 } },
-        })
-
-        const orderUpdate = txCalls.find((c) => c.table === "order.update")
-        expect(orderUpdate).toBeDefined()
-        expect(orderUpdate!.args).toMatchObject({
-            where: { id: ORDER_ID },
-            data: { status: "CLOSED" },
-        })
-
-        // PENDING-only card-unreserve must NOT fire for AWAITING_FULFILLMENT
-        expect(txCalls.find((c) => c.table === "card.updateMany")).toBeUndefined()
-    })
-
-    it("PATCH MANUAL PROCESSING -> CLOSED restocks variant by 1 and closes order", async () => {
-        prismaMock.order.findUnique
-            .mockResolvedValueOnce(makeManualOrder("PROCESSING") as any)
-            .mockResolvedValueOnce(makeReturnedOrder("CLOSED") as any)
-
-        const txCalls: { table: string; args: unknown }[] = []
-        ;(prismaMock.$transaction as jest.Mock).mockImplementation(async (fn: any) => {
-            const tx = {
-                order: {
-                    update: jest.fn(async (args: unknown) => {
-                        txCalls.push({ table: "order.update", args })
-                        return {}
-                    }),
-                },
-                card: {
-                    updateMany: jest.fn(async (args: unknown) => {
-                        txCalls.push({ table: "card.updateMany", args })
-                        return { count: 0 }
-                    }),
-                },
-                productVariant: {
-                    update: jest.fn(async (args: unknown) => {
-                        txCalls.push({ table: "productVariant.update", args })
-                        return {}
-                    }),
-                },
-            }
-            return fn(tx)
-        })
-
-        const res = await PATCH(
-            createJsonRequest({ status: "CLOSED" }),
-            { params: { orderId: ORDER_ID } } as any,
-        )
-        const data = await res.json()
-
-        expect(res.status).toBe(200)
-        expect(data.status).toBe("CLOSED")
-
-        const variantUpdate = txCalls.find((c) => c.table === "productVariant.update")
-        expect(variantUpdate).toBeDefined()
-        expect(variantUpdate!.args).toMatchObject({
-            where: { id: VARIANT_ID },
-            data: { stockQuantity: { increment: 1 } },
-        })
+        expect(res.status).toBe(409)
+        expect(prismaMock.$transaction).not.toHaveBeenCalled()
     })
 
     it("PATCH COMPLETED -> CLOSED rejects with 409 (illegal transition)", async () => {
@@ -204,77 +134,23 @@ describe("PATCH /api/orders/[orderId] — MANUAL close restock", () => {
         expect(data.error).toBe("Invalid status transition")
         expect(prismaMock.$transaction).not.toHaveBeenCalled()
     })
-
-    it("PATCH MANUAL+untracked AWAITING_FULFILLMENT -> CLOSED closes WITHOUT restocking variant", async () => {
-        prismaMock.order.findUnique
-            .mockResolvedValueOnce(
-                makeManualOrder("AWAITING_FULFILLMENT", { inventoryTracked: false }) as any,
-            )
-            .mockResolvedValueOnce(makeReturnedOrder("CLOSED") as any)
-
-        const txCalls: { table: string; args: unknown }[] = []
-        ;(prismaMock.$transaction as jest.Mock).mockImplementation(async (fn: any) => {
-            const tx = {
-                order: {
-                    update: jest.fn(async (args: unknown) => {
-                        txCalls.push({ table: "order.update", args })
-                        return {}
-                    }),
-                },
-                card: {
-                    updateMany: jest.fn(async (args: unknown) => {
-                        txCalls.push({ table: "card.updateMany", args })
-                        return { count: 0 }
-                    }),
-                },
-                productVariant: {
-                    update: jest.fn(async (args: unknown) => {
-                        txCalls.push({ table: "productVariant.update", args })
-                        return {}
-                    }),
-                },
-            }
-            return fn(tx)
-        })
-
-        const res = await PATCH(
-            createJsonRequest({ status: "CLOSED" }),
-            { params: { orderId: ORDER_ID } } as any,
-        )
-
-        expect(res.status).toBe(200)
-        expect(txCalls.find((c) => c.table === "order.update")).toBeDefined()
-        // Untracked: variant must NOT be touched on close
-        expect(txCalls.find((c) => c.table === "productVariant.update")).toBeUndefined()
-    })
 })
 
-/**
- * DELETE /api/orders/[orderId] — admin soft-close (mirror PATCH restock).
- *
- * Bug fix (I2): the DELETE handler used to set status=CLOSED and only
- * unreserve cards for PENDING. For a MANUAL order in AWAITING_FULFILLMENT
- * or PROCESSING, it must ALSO restock the variant by 1 (mirror PATCH CLOSED).
- */
-describe("DELETE /api/orders/[orderId] — MANUAL soft-close restock", () => {
+describe("DELETE /api/orders/[orderId] — soft-close guards", () => {
     const adminSessionMock = getAdminSession as jest.Mock
 
-    function makeManualOrderTxFetch(
-        status: "AWAITING_FULFILLMENT" | "PROCESSING" | "PENDING" | "CLOSED",
-        opts: {
-            productType?: "MANUAL" | "NORMAL"
-            variantId?: string | null
-            inventoryTracked?: boolean
-        } = {},
+    function makeTxFetch(
+        status: "AWAITING_FULFILLMENT" | "PROCESSING" | "PENDING" | "CLOSED" | "REFUNDED",
+        opts: { productType?: "MANUAL" | "NORMAL"; variantId?: string | null } = {},
     ) {
-        const { productType = "MANUAL", variantId = VARIANT_ID, inventoryTracked = true } = opts
+        const { productType = "MANUAL", variantId = VARIANT_ID } = opts
         return {
             id: ORDER_ID,
             orderNo: "FAK-MANUAL-1",
             status,
             productId: PRODUCT_ID,
             variantId,
-            product: { productType, inventoryTracked },
+            product: { productType, inventoryTracked: true },
             cards: [],
         }
     }
@@ -315,88 +191,38 @@ describe("DELETE /api/orders/[orderId] — MANUAL soft-close restock", () => {
         adminSessionMock.mockResolvedValue({ id: "admin_1", user: { id: "admin_1", email: "admin@test.com" } })
     })
 
-    it("DELETE MANUAL AWAITING_FULFILLMENT restocks variant by 1 + closes order", async () => {
-        const txCalls = runTxCapturing(makeManualOrderTxFetch("AWAITING_FULFILLMENT"))
-        ;(prismaMock.order.findUnique as jest.Mock).mockResolvedValueOnce(makeReturnedOrder("CLOSED") as any)
+    it.each(["AWAITING_FULFILLMENT", "PROCESSING"] as const)(
+        "DELETE MANUAL %s is rejected with 409 and writes nothing",
+        async (status) => {
+            const txCalls = runTxCapturing(makeTxFetch(status))
 
-        const res = await DELETE(
-            {} as any as NextRequest,
-            { params: { orderId: ORDER_ID } } as any,
-        )
-        const data = await res.json()
+            const res = await DELETE({} as any as NextRequest, { params: { orderId: ORDER_ID } } as any)
+            const data = await res.json()
 
-        expect(res.status).toBe(200)
-        expect(data.status).toBe("CLOSED")
+            expect(res.status).toBe(409)
+            expect(data.error).toMatch(/取消订单/)
+            expect(txCalls).toEqual([])
+        },
+    )
 
-        const orderUpdate = txCalls.find((c) => c.table === "order.update")
-        expect(orderUpdate).toBeDefined()
-        expect(orderUpdate!.args).toMatchObject({
-            where: { id: ORDER_ID },
-            data: { status: "CLOSED" },
-        })
+    it("DELETE REFUNDED is rejected (REFUNDED is terminal, never overwritten to CLOSED)", async () => {
+        const txCalls = runTxCapturing(makeTxFetch("REFUNDED"))
 
-        const variantUpdate = txCalls.find((c) => c.table === "productVariant.update")
-        expect(variantUpdate).toBeDefined()
-        expect(variantUpdate!.args).toMatchObject({
-            where: { id: VARIANT_ID },
-            data: { stockQuantity: { increment: 1 } },
-        })
+        const res = await DELETE({} as any as NextRequest, { params: { orderId: ORDER_ID } } as any)
 
-        // PENDING-only card-unreserve must NOT fire for AWAITING_FULFILLMENT
-        expect(txCalls.find((c) => c.table === "card.updateMany")).toBeUndefined()
+        expect(res.status).toBe(409)
+        expect(txCalls).toEqual([])
     })
 
-    it("DELETE MANUAL PROCESSING restocks variant by 1 + closes order", async () => {
-        const txCalls = runTxCapturing(makeManualOrderTxFetch("PROCESSING"))
+    it("DELETE NORMAL PENDING still closes and unreserves cards, without touching variants", async () => {
+        const txCalls = runTxCapturing(makeTxFetch("PENDING", { productType: "NORMAL", variantId: null }))
         ;(prismaMock.order.findUnique as jest.Mock).mockResolvedValueOnce(makeReturnedOrder("CLOSED") as any)
 
-        const res = await DELETE(
-            {} as any as NextRequest,
-            { params: { orderId: ORDER_ID } } as any,
-        )
-        const data = await res.json()
+        const res = await DELETE({} as any as NextRequest, { params: { orderId: ORDER_ID } } as any)
 
         expect(res.status).toBe(200)
-        expect(data.status).toBe("CLOSED")
-
-        const variantUpdate = txCalls.find((c) => c.table === "productVariant.update")
-        expect(variantUpdate).toBeDefined()
-        expect(variantUpdate!.args).toMatchObject({
-            where: { id: VARIANT_ID },
-            data: { stockQuantity: { increment: 1 } },
-        })
-    })
-
-    it("DELETE NORMAL PENDING does NOT touch variant (regression guard)", async () => {
-        const txCalls = runTxCapturing(
-            makeManualOrderTxFetch("PENDING", { productType: "NORMAL", variantId: null }),
-        )
-        ;(prismaMock.order.findUnique as jest.Mock).mockResolvedValueOnce(makeReturnedOrder("CLOSED") as any)
-
-        const res = await DELETE(
-            {} as any as NextRequest,
-            { params: { orderId: ORDER_ID } } as any,
-        )
-
-        expect(res.status).toBe(200)
-        expect(txCalls.find((c) => c.table === "productVariant.update")).toBeUndefined()
-        // PENDING still unreserves cards
+        expect(txCalls.find((c) => c.table === "order.update")).toBeDefined()
         expect(txCalls.find((c) => c.table === "card.updateMany")).toBeDefined()
-    })
-
-    it("DELETE MANUAL+untracked AWAITING_FULFILLMENT closes WITHOUT restocking variant", async () => {
-        const txCalls = runTxCapturing(
-            makeManualOrderTxFetch("AWAITING_FULFILLMENT", { inventoryTracked: false }),
-        )
-        ;(prismaMock.order.findUnique as jest.Mock).mockResolvedValueOnce(makeReturnedOrder("CLOSED") as any)
-
-        const res = await DELETE(
-            {} as any as NextRequest,
-            { params: { orderId: ORDER_ID } } as any,
-        )
-
-        expect(res.status).toBe(200)
-        // Untracked: variant restock must NOT fire
         expect(txCalls.find((c) => c.table === "productVariant.update")).toBeUndefined()
     })
 })

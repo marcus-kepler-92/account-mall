@@ -8,6 +8,10 @@ import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import {
+    ManualOrderCancelDialog,
+    type ManualOrderCancelTarget,
+} from "@/app/admin/components/manual-order-cancel-dialog"
+import {
     AlertDialog,
     AlertDialogAction,
     AlertDialogCancel,
@@ -21,10 +25,12 @@ import {
 
 type Props = {
     orderId: string
-    status: "AWAITING_FULFILLMENT" | "PROCESSING" | "COMPLETED" | "CLOSED"
+    status: "AWAITING_FULFILLMENT" | "PROCESSING" | "COMPLETED" | "CLOSED" | "REFUNDED"
     existingContent: string | null
     dunCount: number
     lastDunAt: string | null
+    cancelTarget: ManualOrderCancelTarget
+    onlineRefundAvailable: boolean
 }
 
 export function ManualFulfillmentPanel({
@@ -33,14 +39,23 @@ export function ManualFulfillmentPanel({
     existingContent,
     dunCount,
     lastDunAt,
+    cancelTarget,
+    onlineRefundAvailable,
 }: Props) {
     const router = useRouter()
     const invalidateNotifications = useInvalidateAdminNotifications()
     const [content, setContent] = useState("")
     const [confirmOpen, setConfirmOpen] = useState(false)
+    const [cancelOpen, setCancelOpen] = useState(false)
     const [busy, setBusy] = useState(false)
 
-    if (status === "COMPLETED" || status === "CLOSED") {
+    // Cancelled before shipping → nothing was delivered; the cancellation card
+    // (rendered by the page) tells the story.
+    if ((status === "CLOSED" || status === "REFUNDED") && !existingContent) {
+        return null
+    }
+
+    if (status === "COMPLETED" || status === "CLOSED" || status === "REFUNDED") {
         return (
             <Card>
                 <CardHeader>
@@ -102,11 +117,27 @@ export function ManualFulfillmentPanel({
                         ? `（最近 ${new Date(lastDunAt).toLocaleString("zh-CN")}）`
                         : ""}
                 </div>
-                {status === "AWAITING_FULFILLMENT" && (
-                    <Button variant="outline" disabled={busy} onClick={take}>
-                        接单
+                <div className="flex flex-wrap items-center gap-2">
+                    {status === "AWAITING_FULFILLMENT" && (
+                        <Button variant="outline" disabled={busy} onClick={take}>
+                            接单
+                        </Button>
+                    )}
+                    <Button
+                        variant="ghost"
+                        className="text-destructive hover:text-destructive"
+                        disabled={busy}
+                        onClick={() => setCancelOpen(true)}
+                    >
+                        取消订单
                     </Button>
-                )}
+                </div>
+                <ManualOrderCancelDialog
+                    order={cancelTarget}
+                    onlineRefundAvailable={onlineRefundAvailable}
+                    open={cancelOpen}
+                    onOpenChange={setCancelOpen}
+                />
                 <Textarea
                     value={content}
                     onChange={(e) => setContent(e.target.value)}

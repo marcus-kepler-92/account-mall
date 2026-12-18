@@ -32,6 +32,7 @@ const statusOptions = [
     { label: "处理中", value: "PROCESSING" },
     { label: "已完成", value: "COMPLETED" },
     { label: "已关闭", value: "CLOSED" },
+    { label: "已退款", value: "REFUNDED" },
 ]
 
 export function FulfillmentDataTable({ data, total }: Props) {

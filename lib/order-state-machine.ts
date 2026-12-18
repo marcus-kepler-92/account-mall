@@ -10,9 +10,14 @@ const RULES: ReadonlyArray<Rule> = [
   { from: "PENDING", to: "CLOSED", productTypes: ALL_TYPES },
   { from: "AWAITING_FULFILLMENT", to: "PROCESSING", productTypes: ["MANUAL"] },
   { from: "AWAITING_FULFILLMENT", to: "COMPLETED", productTypes: ["MANUAL"] },
+  // Admin cancel of a paid-but-unfulfilled MANUAL order (lib/cancel-manual-order.ts):
+  // → REFUNDED when money goes back (online or recorded offline refund),
+  // → CLOSED only for zero-amount orders where there is nothing to refund.
   { from: "AWAITING_FULFILLMENT", to: "CLOSED", productTypes: ["MANUAL"] },
+  { from: "AWAITING_FULFILLMENT", to: "REFUNDED", productTypes: ["MANUAL"] },
   { from: "PROCESSING", to: "COMPLETED", productTypes: ["MANUAL"] },
   { from: "PROCESSING", to: "CLOSED", productTypes: ["MANUAL"] },
+  { from: "PROCESSING", to: "REFUNDED", productTypes: ["MANUAL"] },
   // Refund a paid+delivered order via the payment provider (z-pay). Reverses
   // commissions and milestone bonuses; see app/api/admin/orders/[orderId]/refund.
   { from: "COMPLETED", to: "REFUNDED", productTypes: ALL_TYPES },

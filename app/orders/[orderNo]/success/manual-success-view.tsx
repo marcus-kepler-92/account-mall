@@ -71,7 +71,11 @@ export function ManualSuccessView({
             : initialStatus
 
     useEffect(() => {
-        if (liveStatus === "COMPLETED" && initialStatus !== "COMPLETED") {
+        // COMPLETED → server swaps in fulfillment; CLOSED/REFUNDED (seller
+        // cancelled) → server renders the cancelled view instead of this one.
+        const terminal =
+            liveStatus === "COMPLETED" || liveStatus === "CLOSED" || liveStatus === "REFUNDED"
+        if (terminal && liveStatus !== initialStatus) {
             router.refresh()
         }
     }, [liveStatus, initialStatus, router])

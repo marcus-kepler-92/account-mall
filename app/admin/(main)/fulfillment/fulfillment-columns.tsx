@@ -20,19 +20,24 @@ export type FulfillmentRow = {
         | "PROCESSING"
         | "COMPLETED"
         | "CLOSED"
+        | "REFUNDED"
     dunCount: number
     lastDunAt: string | null
     createdAt: string
+    inventoryTracked: boolean
+    /** Site-level: z-pay refund API configured (enables 原路退款 in the cancel dialog). */
+    canRefundOnline: boolean
 }
 
 const statusMap: Record<
     FulfillmentRow["status"],
-    { label: string; variant: "warning" | "success" | "secondary" }
+    { label: string; variant: "warning" | "success" | "secondary" | "destructive" }
 > = {
     AWAITING_FULFILLMENT: { label: "待接单", variant: "warning" },
     PROCESSING: { label: "处理中", variant: "warning" },
     COMPLETED: { label: "已完成", variant: "success" },
     CLOSED: { label: "已关闭", variant: "secondary" },
+    REFUNDED: { label: "已退款", variant: "destructive" },
 }
 
 function formatWaitingDuration(iso: string): string {

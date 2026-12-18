@@ -18,6 +18,8 @@ export type OrderRow = {
     product: {
         id: string
         name: string
+        productType: "NORMAL" | "AUTO_FETCH" | "MANUAL"
+        inventoryTracked: boolean
     }
     variantNameSnapshot: string | null
     unitPriceSnapshot: number | null
@@ -36,6 +38,8 @@ export type OrderRow = {
     cardsCount: number
     reservedCardsCount: number
     soldCardsCount: number
+    /** Site-level: z-pay refund API configured (enables 原路退款 in the cancel dialog). */
+    canRefundOnline: boolean
 }
 
 const statusMap: Record<
